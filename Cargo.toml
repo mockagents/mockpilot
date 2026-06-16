@@ -61,6 +61,9 @@ thiserror = "2"
 anyhow = "1"
 futures-util = "0.3"
 
+# URL parsing / validation
+url = "2"
+
 # Matching
 jsonpath-rust = "1"
 

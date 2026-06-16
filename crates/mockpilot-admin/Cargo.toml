@@ -22,5 +22,15 @@ tracing = { workspace = true }
 thiserror = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }
-rust-embed = { workspace = true }
+rust-embed = { workspace = true, optional = true }
 futures-util = { workspace = true }
+url = { workspace = true }
+
+[features]
+default = ["embed-ui"]
+# Embeds the built React UI (ui/dist/) into the binary via rust-embed.
+# Disable with --no-default-features to build without a prior `npm run build`.
+embed-ui = ["dep:rust-embed"]
+
+[build-dependencies]
+# (build.rs ensures ui/dist/ exists so the embed-ui feature always compiles)

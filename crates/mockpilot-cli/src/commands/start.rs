@@ -1,6 +1,7 @@
 use anyhow::Result;
+use mockpilot_core::config::MockPilotConfig;
 
-pub async fn run(port: u16, admin_port: u16) -> Result<()> {
+pub async fn run(port: u16, admin_port: u16, bind: String, admin_bind: String) -> Result<()> {
     tracing::info!(
         r#"
   __  __            _    ____  _ _       _
@@ -11,5 +12,11 @@ pub async fn run(port: u16, admin_port: u16) -> Result<()> {
 "#
     );
 
-    mockpilot_server::start_server(port, admin_port).await
+    let mut config = MockPilotConfig::default();
+    config.server.port = port;
+    config.server.admin_port = admin_port;
+    config.server.bind = bind;
+    config.server.admin_bind = admin_bind;
+
+    mockpilot_server::server::start_server_with_config(port, admin_port, config).await
 }
