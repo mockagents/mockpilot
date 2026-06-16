@@ -370,7 +370,6 @@ mod tests {
         let mut router = StubRouter::new();
         let stub1 = make_stub(HttpMethod::Get, "/api/users", 10);
         let stub2 = make_stub(HttpMethod::Get, "/api/users", 1);
-        let id1 = stub1.id;
         let id2 = stub2.id;
         router.add_stub(&stub1);
         router.add_stub(&stub2);

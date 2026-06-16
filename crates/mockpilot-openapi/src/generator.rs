@@ -5,7 +5,6 @@ use fake::faker::lorem::en::*;
 use fake::faker::name::en::*;
 use fake::Fake;
 use mockpilot_core::matching::request_matcher::{HttpMethod, RequestPattern, UrlPattern};
-use mockpilot_core::matching::StringPattern;
 use mockpilot_core::stub::{ResponseBody, ResponseDefinition, StubMapping};
 use openapiv3::*;
 use rand::Rng;

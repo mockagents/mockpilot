@@ -51,7 +51,10 @@ pub struct RecordedInteraction {
 
 /// Smart recording features that WireMock lacks.
 pub struct RecordingProcessor {
+    /// Base redaction list from server config.
     sensitive_headers: HashSet<String>,
+    /// Per-recording-session redaction list supplied by `POST /recording/start`.
+    session_sensitive_headers: HashSet<String>,
     auto_deduplicate: bool,
     seen_signatures: HashSet<String>,
 }
@@ -60,9 +63,28 @@ impl RecordingProcessor {
     pub fn new(sensitive_headers: Vec<String>, auto_deduplicate: bool) -> Self {
         Self {
             sensitive_headers: sensitive_headers.into_iter().map(|h| h.to_lowercase()).collect(),
+            session_sensitive_headers: HashSet::new(),
             auto_deduplicate,
             seen_signatures: HashSet::new(),
         }
+    }
+
+    /// Add a caller-supplied sensitive header for the current recording session.
+    pub fn add_sensitive_header(&mut self, header: &str) {
+        self.session_sensitive_headers
+            .insert(header.to_lowercase());
+    }
+
+    /// Clear caller-supplied session headers (called when recording stops).
+    pub fn clear_session_sensitive_headers(&mut self) {
+        self.session_sensitive_headers.clear();
+    }
+
+    /// Whether a header name should be redacted from recorded stubs.
+    fn is_sensitive(&self, header: &str) -> bool {
+        let lower = header.to_lowercase();
+        self.sensitive_headers.contains(&lower)
+            || self.session_sensitive_headers.contains(&lower)
     }
 
     /// Convert a recorded interaction into a StubMapping.
@@ -81,7 +103,7 @@ impl RecordingProcessor {
         let mut headers = HashMap::new();
         for (key, value) in &interaction.request.headers {
             // Skip sensitive headers
-            if self.sensitive_headers.contains(&key.to_lowercase()) {
+            if self.is_sensitive(key) {
                 continue;
             }
             // Skip common headers that vary between requests

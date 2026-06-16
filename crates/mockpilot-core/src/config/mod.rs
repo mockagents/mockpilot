@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// MockPilot configuration — deliberately kept simple (<20 options).
 /// Contrast with WireMock's 60+ options and 880-line config builder.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MockPilotConfig {
     pub server: ServerConfig,
@@ -28,7 +28,7 @@ pub struct ServerConfig {
     pub admin_bind: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TlsConfig {
     pub enabled: bool,
@@ -72,19 +72,6 @@ pub struct UiConfig {
     pub enabled: bool,
 }
 
-impl Default for MockPilotConfig {
-    fn default() -> Self {
-        Self {
-            server: ServerConfig::default(),
-            tls: TlsConfig::default(),
-            storage: StorageConfig::default(),
-            journal: JournalConfig::default(),
-            recording: RecordingConfig::default(),
-            ui: UiConfig::default(),
-        }
-    }
-}
-
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -92,16 +79,6 @@ impl Default for ServerConfig {
             admin_port: 8081,
             bind: "0.0.0.0".to_string(),
             admin_bind: "127.0.0.1".to_string(),
-        }
-    }
-}
-
-impl Default for TlsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            cert: None,
-            key: None,
         }
     }
 }

@@ -2,7 +2,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use mockpilot_core::matching::StubRouter;
-use mockpilot_core::recording::RecordingState;
+use mockpilot_core::recording::{RecordingProcessor, RecordingState};
 use mockpilot_plugin::PluginRegistry;
 use mockpilot_storage::traits::Storage;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ pub struct AdminState {
     pub storage: Arc<Storage>,
     pub router: Arc<RwLock<StubRouter>>,
     pub recording_state: Arc<RwLock<RecordingState>>,
+    pub recording_processor: Arc<RwLock<RecordingProcessor>>,
     pub event_tx: tokio::sync::broadcast::Sender<String>,
     pub plugin_registry: Arc<RwLock<PluginRegistry>>,
 }

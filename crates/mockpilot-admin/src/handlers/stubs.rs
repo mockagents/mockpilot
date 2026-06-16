@@ -42,6 +42,13 @@ pub async fn create_stub(
     State(state): State<Arc<AdminState>>,
     Json(mut stub): Json<StubMapping>,
 ) -> Result<(StatusCode, Json<StubMapping>), StatusCode> {
+    // Reject patterns that aren't implemented yet — they'd never match at
+    // runtime, so failing fast at creation is far less surprising.
+    if let Some(unsupported) = stub.request.first_unsupported_pattern() {
+        tracing::warn!("Rejected stub with unimplemented pattern type: {}", unsupported);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
     // Ensure new ID and timestamps
     if stub.id == Uuid::nil() {
         stub.id = Uuid::new_v4();
@@ -84,6 +91,11 @@ pub async fn update_stub(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
+
+    if let Some(unsupported) = stub.request.first_unsupported_pattern() {
+        tracing::warn!("Rejected stub update with unimplemented pattern type: {}", unsupported);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
 
     stub.id = id;
     stub.created_at = existing.created_at;
@@ -160,6 +172,13 @@ pub async fn create_batch(
     Json(batch): Json<BatchCreateRequest>,
 ) -> Result<(StatusCode, Json<StubListResponse>), StatusCode> {
     if batch.stubs.len() > MAX_BATCH_SIZE {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    if batch
+        .stubs
+        .iter()
+        .any(|s| s.request.first_unsupported_pattern().is_some())
+    {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut stubs = batch.stubs;

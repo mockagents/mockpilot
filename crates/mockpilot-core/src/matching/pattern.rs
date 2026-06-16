@@ -74,6 +74,26 @@ pub enum StringPattern {
 }
 
 impl StringPattern {
+    /// Returns the name of the first not-yet-implemented variant within this
+    /// pattern (recursing through And/Or/Not), or `None` if every variant is
+    /// supported by `match_value`. Used to reject stubs at creation time rather
+    /// than silently never matching at runtime.
+    pub fn first_unsupported(&self) -> Option<&'static str> {
+        match self {
+            StringPattern::EqualToXml(_) => Some("EqualToXml"),
+            StringPattern::MatchesXPath { .. } => Some("MatchesXPath"),
+            StringPattern::Before(_) => Some("Before"),
+            StringPattern::After(_) => Some("After"),
+            StringPattern::EqualToDateTime(_) => Some("EqualToDateTime"),
+            StringPattern::MatchesJsonSchema(_) => Some("MatchesJsonSchema"),
+            StringPattern::And(patterns) | StringPattern::Or(patterns) => {
+                patterns.iter().find_map(|p| p.first_unsupported())
+            }
+            StringPattern::Not(pattern) => pattern.first_unsupported(),
+            _ => None,
+        }
+    }
+
     /// Match this pattern against an optional string value.
     /// Returns a MatchResult with distance and explanation.
     pub fn matches(&self, value: Option<&str>) -> MatchResult {
@@ -355,6 +375,30 @@ fn json_equal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_unsupported_detects_unimplemented_variants() {
+        // Supported variants -> None.
+        assert!(StringPattern::EqualTo("x".into()).first_unsupported().is_none());
+        assert!(StringPattern::Matches(".*".into()).first_unsupported().is_none());
+
+        // Unimplemented variants -> their name.
+        assert_eq!(
+            StringPattern::EqualToXml("<a/>".into()).first_unsupported(),
+            Some("EqualToXml")
+        );
+        assert_eq!(
+            StringPattern::Before("2020".into()).first_unsupported(),
+            Some("Before")
+        );
+
+        // Detected through combinators.
+        let nested = StringPattern::And(vec![
+            StringPattern::EqualTo("ok".into()),
+            StringPattern::Not(Box::new(StringPattern::EqualToDateTime("now".into()))),
+        ]);
+        assert_eq!(nested.first_unsupported(), Some("EqualToDateTime"));
+    }
 
     #[test]
     fn equal_to_matches_exact() {

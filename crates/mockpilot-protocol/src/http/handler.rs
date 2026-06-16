@@ -185,13 +185,21 @@ impl HttpHandler {
                             };
 
                             if current_state != *required_state {
-                                // State doesn't match, skip this stub (treat as near-miss)
-                                if let Some((_, ref best_result)) = best_match {
-                                    if result.distance < best_result.distance {
-                                        best_match = Some((stub, result));
-                                    }
-                                } else {
-                                    best_match = Some((stub, result));
+                                // State doesn't match: this is a near-miss, NOT a
+                                // match. Convert to a partial result so it is never
+                                // served and the journal stays consistent (an
+                                // unmatched event must not carry is_exact = true).
+                                let near_miss = MatchResult::partial(
+                                    result.distance,
+                                    format!(
+                                        "Scenario '{}' requires state '{}' but current state is '{}'",
+                                        scenario_ref.name, required_state, current_state
+                                    ),
+                                );
+                                match best_match {
+                                    Some((_, ref best_result))
+                                        if best_result.distance <= near_miss.distance => {}
+                                    _ => best_match = Some((stub, near_miss)),
                                 }
                                 continue; // Don't accept as exact match
                             }
@@ -495,25 +503,25 @@ async fn proxy_to_target(
 }
 
 fn extract_headers(headers: &HeaderMap) -> HashMap<String, String> {
-    headers
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.as_str().to_lowercase(),
-                v.to_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect()
+    // A header name can appear multiple times (Accept, Set-Cookie, Link, ...).
+    // Collecting straight into a HashMap would keep only the last value; instead
+    // join repeated values with ", " per RFC 7230 §3.2.2.
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, v) in headers.iter() {
+        map.entry(k.as_str().to_lowercase())
+            .or_default()
+            .push(v.to_str().unwrap_or("").to_string());
+    }
+    map.into_iter().map(|(k, vs)| (k, vs.join(", "))).collect()
 }
 
 fn extract_query_params(uri: &Uri) -> HashMap<String, String> {
+    // Percent-decode (and handle '+' as space) so a stub matching "John Doe"
+    // matches a request with "?name=John%20Doe" or "?name=John+Doe".
     uri.query()
         .map(|q| {
-            q.split('&')
-                .filter_map(|pair| {
-                    let mut parts = pair.splitn(2, '=');
-                    Some((parts.next()?.to_string(), parts.next()?.to_string()))
-                })
+            url::form_urlencoded::parse(q.as_bytes())
+                .into_owned()
                 .collect()
         })
         .unwrap_or_default()
@@ -958,11 +966,15 @@ mod tests {
     }
 
     #[test]
-    fn test_query_params_with_special_chars() {
-        let uri: Uri = "/test?key=hello+world&encoded=%20value".parse().unwrap();
+    fn test_query_params_are_url_decoded() {
+        // '+' and %XX are decoded so stub matching sees the real values (MP-028).
+        let uri: Uri = "/test?key=hello+world&encoded=%20value&name=John%20Doe"
+            .parse()
+            .unwrap();
         let params = extract_query_params(&uri);
-        assert_eq!(params.get("key").unwrap(), "hello+world");
-        assert_eq!(params.get("encoded").unwrap(), "%20value");
+        assert_eq!(params.get("key").unwrap(), "hello world");
+        assert_eq!(params.get("encoded").unwrap(), " value");
+        assert_eq!(params.get("name").unwrap(), "John Doe");
     }
 
     #[test]

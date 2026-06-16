@@ -2,11 +2,14 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use mockpilot_core::journal::ServeEvent;
 use mockpilot_core::scenario::Scenario;
+use mockpilot_core::stub::graphql::GraphqlStub;
+use mockpilot_core::stub::grpc::GrpcStub;
+use mockpilot_core::stub::sse::SseStub;
+use mockpilot_core::stub::websocket::WebSocketStub;
 use mockpilot_core::stub::StubMapping;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
-use std::path::Path;
 use uuid::Uuid;
 
 use mockpilot_core::contract::Contract;
@@ -37,11 +40,11 @@ pub fn create_sqlite_storage(db_path: &str) -> Result<crate::Storage, StorageErr
         stubs: Box::new(SqliteStubStore::new(pool.clone())),
         journal: Box::new(SqliteJournalStore::new(pool.clone())),
         scenarios: Box::new(SqliteScenarioStore::new(pool.clone())),
-        contracts: Box::new(SqliteContractStore::new(pool)),
-        sse_stubs: Box::new(crate::memory::InMemorySseStubStore::new()),
-        websocket_stubs: Box::new(crate::memory::InMemoryWebSocketStubStore::new()),
-        graphql_stubs: Box::new(crate::memory::InMemoryGraphqlStubStore::new()),
-        grpc_stubs: Box::new(crate::memory::InMemoryGrpcStubStore::new()),
+        contracts: Box::new(SqliteContractStore::new(pool.clone())),
+        sse_stubs: Box::new(SqliteSseStubStore::new(pool.clone())),
+        websocket_stubs: Box::new(SqliteWebSocketStubStore::new(pool.clone())),
+        graphql_stubs: Box::new(SqliteGraphqlStubStore::new(pool.clone())),
+        grpc_stubs: Box::new(SqliteGrpcStubStore::new(pool)),
     })
 }
 
@@ -102,6 +105,11 @@ fn run_migrations(conn: &rusqlite::Connection) -> Result<(), StorageError> {
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_contracts_name ON contracts(name);
+
+        CREATE TABLE IF NOT EXISTS sse_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS websocket_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS graphql_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS grpc_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
         ",
     )
     .map_err(|e| StorageError::Database(format!("Migration failed: {}", e)))?;
@@ -716,12 +724,17 @@ impl ScenarioStore for SqliteScenarioStore {
         let state = state.to_string();
         let now = Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
-            let conn = pool
+            let mut conn = pool
                 .get()
                 .map_err(|e| StorageError::Database(e.to_string()))?;
 
-            // Get current scenario, update state, save back
-            let json: Option<String> = conn
+            // Serialize concurrent writers with an IMMEDIATE transaction so the
+            // SELECT-then-UPDATE can't interleave and lose a transition.
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+            let json: Option<String> = tx
                 .query_row(
                     "SELECT scenario_json FROM scenarios WHERE name = ?1",
                     params![name],
@@ -734,13 +747,15 @@ impl ScenarioStore for SqliteScenarioStore {
                 if let Ok(mut scenario) = serde_json::from_str::<Scenario>(&json) {
                     scenario.transition_to(&state);
                     let updated_json = serde_json::to_string(&scenario)?;
-                    conn.execute(
+                    tx.execute(
                         "UPDATE scenarios SET scenario_json = ?1, current_state = ?2, last_transition_at = ?3 WHERE name = ?4",
                         params![updated_json, state, now, name],
                     )
                     .map_err(|e| StorageError::Database(e.to_string()))?;
                 }
             }
+            tx.commit()
+                .map_err(|e| StorageError::Database(e.to_string()))?;
             Ok(())
         })
         .await
@@ -899,6 +914,267 @@ impl ContractStore for SqliteContractStore {
         })
         .await
         .map_err(|e| StorageError::Database(e.to_string()))?
+    }
+}
+
+// === JSON-blob helpers shared by the SSE/WebSocket/GraphQL/gRPC stub stores ===
+//
+// These stub types are stored as a single JSON `data` column keyed by id. The
+// `table` argument is always a hardcoded string literal (no user input), so the
+// `format!`-built SQL is not an injection vector.
+
+async fn json_get<T: serde::de::DeserializeOwned + Send + 'static>(
+    pool: &SqlitePool,
+    table: &'static str,
+    id: &Uuid,
+) -> StorageResult<Option<T>> {
+    let pool = pool.clone();
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let sql = format!("SELECT data FROM {} WHERE id = ?1", table);
+        let result: Option<String> = conn
+            .query_row(&sql, params![id], |row| row.get(0))
+            .optional()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        match result {
+            Some(json) => Ok(Some(serde_json::from_str(&json)?)),
+            None => Ok(None),
+        }
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+async fn json_get_all<T: serde::de::DeserializeOwned + Send + 'static>(
+    pool: &SqlitePool,
+    table: &'static str,
+) -> StorageResult<Vec<T>> {
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let sql = format!("SELECT data FROM {} ORDER BY created_at", table);
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let items: Vec<T> = stmt
+            .query_map([], |row| {
+                let json: String = row.get(0)?;
+                Ok(json)
+            })
+            .map_err(|e| StorageError::Database(e.to_string()))?
+            .filter_map(|r| r.ok())
+            .filter_map(|json| serde_json::from_str(&json).ok())
+            .collect();
+        Ok(items)
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+async fn json_insert<T: serde::Serialize>(
+    pool: &SqlitePool,
+    table: &'static str,
+    id: Uuid,
+    value: &T,
+) -> StorageResult<()> {
+    let pool = pool.clone();
+    // Serialize before moving into the blocking closure so `T` needn't be Send.
+    let json = serde_json::to_string(value)?;
+    let id = id.to_string();
+    let now = Utc::now().to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO {} (id, data, created_at) VALUES (?1, ?2, ?3)",
+            table
+        );
+        conn.execute(&sql, params![id, json, now])
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+async fn json_delete(pool: &SqlitePool, table: &'static str, id: &Uuid) -> StorageResult<bool> {
+    let pool = pool.clone();
+    let id = id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let sql = format!("DELETE FROM {} WHERE id = ?1", table);
+        let rows = conn
+            .execute(&sql, params![id])
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(rows > 0)
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+async fn json_clear(pool: &SqlitePool, table: &'static str) -> StorageResult<()> {
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let sql = format!("DELETE FROM {}", table);
+        conn.execute(&sql, [])
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+// === SseStubStore ===
+
+pub struct SqliteSseStubStore {
+    pool: SqlitePool,
+}
+
+impl SqliteSseStubStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl SseStubStore for SqliteSseStubStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<SseStub>> {
+        json_get(&self.pool, "sse_stubs", id).await
+    }
+    async fn get_all(&self) -> StorageResult<Vec<SseStub>> {
+        json_get_all(&self.pool, "sse_stubs").await
+    }
+    async fn insert(&self, stub: &SseStub) -> StorageResult<()> {
+        json_insert(&self.pool, "sse_stubs", stub.id, stub).await
+    }
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        json_delete(&self.pool, "sse_stubs", id).await
+    }
+    async fn find_by_url(&self, url: &str) -> StorageResult<Vec<SseStub>> {
+        let all = self.get_all().await?;
+        Ok(all.into_iter().filter(|s| s.matches_url(url)).collect())
+    }
+    async fn clear(&self) -> StorageResult<()> {
+        json_clear(&self.pool, "sse_stubs").await
+    }
+}
+
+// === WebSocketStubStore ===
+
+pub struct SqliteWebSocketStubStore {
+    pool: SqlitePool,
+}
+
+impl SqliteWebSocketStubStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl WebSocketStubStore for SqliteWebSocketStubStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<WebSocketStub>> {
+        json_get(&self.pool, "websocket_stubs", id).await
+    }
+    async fn get_all(&self) -> StorageResult<Vec<WebSocketStub>> {
+        json_get_all(&self.pool, "websocket_stubs").await
+    }
+    async fn insert(&self, stub: &WebSocketStub) -> StorageResult<()> {
+        json_insert(&self.pool, "websocket_stubs", stub.id, stub).await
+    }
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        json_delete(&self.pool, "websocket_stubs", id).await
+    }
+    async fn find_by_url(&self, url: &str) -> StorageResult<Vec<WebSocketStub>> {
+        let all = self.get_all().await?;
+        Ok(all.into_iter().filter(|s| s.matches_url(url)).collect())
+    }
+    async fn clear(&self) -> StorageResult<()> {
+        json_clear(&self.pool, "websocket_stubs").await
+    }
+}
+
+// === GraphqlStubStore ===
+
+pub struct SqliteGraphqlStubStore {
+    pool: SqlitePool,
+}
+
+impl SqliteGraphqlStubStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl GraphqlStubStore for SqliteGraphqlStubStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<GraphqlStub>> {
+        json_get(&self.pool, "graphql_stubs", id).await
+    }
+    async fn get_all(&self) -> StorageResult<Vec<GraphqlStub>> {
+        json_get_all(&self.pool, "graphql_stubs").await
+    }
+    async fn insert(&self, stub: &GraphqlStub) -> StorageResult<()> {
+        json_insert(&self.pool, "graphql_stubs", stub.id, stub).await
+    }
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        json_delete(&self.pool, "graphql_stubs", id).await
+    }
+    async fn clear(&self) -> StorageResult<()> {
+        json_clear(&self.pool, "graphql_stubs").await
+    }
+}
+
+// === GrpcStubStore ===
+
+pub struct SqliteGrpcStubStore {
+    pool: SqlitePool,
+}
+
+impl SqliteGrpcStubStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl GrpcStubStore for SqliteGrpcStubStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<GrpcStub>> {
+        json_get(&self.pool, "grpc_stubs", id).await
+    }
+    async fn get_all(&self) -> StorageResult<Vec<GrpcStub>> {
+        json_get_all(&self.pool, "grpc_stubs").await
+    }
+    async fn insert(&self, stub: &GrpcStub) -> StorageResult<()> {
+        json_insert(&self.pool, "grpc_stubs", stub.id, stub).await
+    }
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        json_delete(&self.pool, "grpc_stubs", id).await
+    }
+    async fn find_by_service_method(
+        &self,
+        service: &str,
+        method: &str,
+    ) -> StorageResult<Vec<GrpcStub>> {
+        let all = self.get_all().await?;
+        Ok(all
+            .into_iter()
+            .filter(|s| s.service == service && s.method == method)
+            .collect())
+    }
+    async fn clear(&self) -> StorageResult<()> {
+        json_clear(&self.pool, "grpc_stubs").await
     }
 }
 
@@ -1229,6 +1505,58 @@ mod tests {
 
         let fetched = storage.contracts.get(&contract.id).await.unwrap();
         assert!(fetched.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_sse_stub_persists_across_reopen() {
+        use mockpilot_core::stub::sse::SseStub;
+        let db_path = temp_db();
+        let id;
+        {
+            let storage = create_sqlite_storage(&db_path).unwrap();
+            let stub = SseStub::new("/events".to_string());
+            id = stub.id;
+            storage.sse_stubs.insert(&stub).await.unwrap();
+        }
+        // Reopen from the same file — the stub must survive (it used to be lost
+        // because SQLite fell back to in-memory for SSE stubs).
+        let storage = create_sqlite_storage(&db_path).unwrap();
+        assert!(storage.sse_stubs.get(&id).await.unwrap().is_some());
+        assert_eq!(storage.sse_stubs.get_all().await.unwrap().len(), 1);
+        assert_eq!(
+            storage.sse_stubs.find_by_url("/events").await.unwrap().len(),
+            1
+        );
+
+        let deleted = storage.sse_stubs.delete(&id).await.unwrap();
+        assert!(deleted);
+        assert!(storage.sse_stubs.get_all().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_grpc_stub_persists_and_finds() {
+        use mockpilot_core::stub::grpc::GrpcStub;
+        let db_path = temp_db();
+        let storage = create_sqlite_storage(&db_path).unwrap();
+        let stub = GrpcStub::new(
+            "pkg.Svc".to_string(),
+            "DoThing".to_string(),
+            serde_json::json!({"ok": true}),
+        );
+        storage.grpc_stubs.insert(&stub).await.unwrap();
+
+        let found = storage
+            .grpc_stubs
+            .find_by_service_method("pkg.Svc", "DoThing")
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(storage
+            .grpc_stubs
+            .find_by_service_method("pkg.Svc", "Other")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

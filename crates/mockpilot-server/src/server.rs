@@ -102,6 +102,7 @@ pub async fn start_server_with_config(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
+        recording_processor.clone(),
         admin_bind.clone(),
         admin_port,
     );
@@ -202,6 +203,7 @@ async fn start_admin_server(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
+    recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
     bind: String,
     port: u16,
 ) -> Result<()> {
@@ -216,6 +218,7 @@ async fn start_admin_server(
         storage,
         router,
         recording_state,
+        recording_processor,
         event_tx,
         plugin_registry,
     });

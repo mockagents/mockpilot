@@ -187,6 +187,19 @@ pub struct IncomingRequest {
 }
 
 impl RequestPattern {
+    /// Returns the name of the first not-yet-implemented `StringPattern` variant
+    /// used anywhere in this request pattern (body, headers, query, cookies), or
+    /// `None` if all patterns are supported. Lets the admin API reject such
+    /// stubs at creation time instead of silently never matching.
+    pub fn first_unsupported_pattern(&self) -> Option<&'static str> {
+        self.body_patterns
+            .iter()
+            .chain(self.headers.values())
+            .chain(self.query_params.values())
+            .chain(self.cookies.values())
+            .find_map(|p| p.first_unsupported())
+    }
+
     /// Match an incoming request against this pattern.
     /// Uses weighted scoring: method (10.0), URL (10.0), headers (1.0), body (5.0).
     /// Early termination on method/URL mismatch.

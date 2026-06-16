@@ -41,7 +41,7 @@ impl GrpcHandler {
     pub fn is_grpc_request(headers: &HashMap<String, String>) -> bool {
         headers
             .get("content-type")
-            .map_or(false, |ct| ct.contains("grpc"))
+            .is_some_and(|ct| ct.contains("grpc"))
     }
 
     /// Handle a gRPC request by matching against stored gRPC stubs.

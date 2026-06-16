@@ -30,11 +30,11 @@ impl InMemoryStubStore {
 #[async_trait]
 impl StubStore for InMemoryStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<StubMapping>> {
-        Ok(self.stubs.read().unwrap().get(id).cloned())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<StubMapping>> {
-        let stubs = self.stubs.read().unwrap();
+        let stubs = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         let mut list: Vec<_> = stubs.values().cloned().collect();
         list.sort_by(|a, b| {
             a.priority
@@ -45,30 +45,30 @@ impl StubStore for InMemoryStubStore {
     }
 
     async fn insert(&self, stub: &StubMapping) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn update(&self, stub: &StubMapping) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.stubs.write().unwrap().remove(id).is_some())
+        Ok(self.stubs.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.stubs.write().unwrap().clear();
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 
     async fn count(&self) -> StorageResult<u64> {
-        Ok(self.stubs.read().unwrap().len() as u64)
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).len() as u64)
     }
 
     async fn insert_batch(&self, stubs: &[StubMapping]) -> StorageResult<()> {
-        let mut store = self.stubs.write().unwrap();
+        let mut store = self.stubs.write().unwrap_or_else(|e| e.into_inner());
         for stub in stubs {
             store.insert(stub.id, stub.clone());
         }
@@ -76,7 +76,7 @@ impl StubStore for InMemoryStubStore {
     }
 
     async fn delete_batch(&self, ids: &[Uuid]) -> StorageResult<u64> {
-        let mut store = self.stubs.write().unwrap();
+        let mut store = self.stubs.write().unwrap_or_else(|e| e.into_inner());
         let mut deleted = 0u64;
         for id in ids {
             if store.remove(id).is_some() {
@@ -102,7 +102,7 @@ impl InMemoryJournalStore {
 #[async_trait]
 impl JournalStore for InMemoryJournalStore {
     async fn add(&self, event: &ServeEvent) -> StorageResult<()> {
-        self.events.write().unwrap().push(event.clone());
+        self.events.write().unwrap_or_else(|e| e.into_inner()).push(event.clone());
         Ok(())
     }
 
@@ -117,7 +117,7 @@ impl JournalStore for InMemoryJournalStore {
     }
 
     async fn get_recent(&self, limit: u64, offset: u64) -> StorageResult<Vec<ServeEvent>> {
-        let events = self.events.read().unwrap();
+        let events = self.events.read().unwrap_or_else(|e| e.into_inner());
         let total = events.len();
         let start = total.saturating_sub((offset + limit) as usize);
         let end = total.saturating_sub(offset as usize);
@@ -125,16 +125,16 @@ impl JournalStore for InMemoryJournalStore {
     }
 
     async fn count(&self) -> StorageResult<u64> {
-        Ok(self.events.read().unwrap().len() as u64)
+        Ok(self.events.read().unwrap_or_else(|e| e.into_inner()).len() as u64)
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.events.write().unwrap().clear();
+        self.events.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 
     async fn find_by_url(&self, url_pattern: &str) -> StorageResult<Vec<ServeEvent>> {
-        let events = self.events.read().unwrap();
+        let events = self.events.read().unwrap_or_else(|e| e.into_inner());
         Ok(events
             .iter()
             .filter(|e| e.request.url.contains(url_pattern))
@@ -143,7 +143,7 @@ impl JournalStore for InMemoryJournalStore {
     }
 
     async fn find_by_stub_id(&self, stub_id: &Uuid) -> StorageResult<Vec<ServeEvent>> {
-        let events = self.events.read().unwrap();
+        let events = self.events.read().unwrap_or_else(|e| e.into_inner());
         Ok(events
             .iter()
             .filter(|e| e.stub_id.as_ref() == Some(stub_id))
@@ -156,7 +156,7 @@ impl JournalStore for InMemoryJournalStore {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> StorageResult<Vec<ServeEvent>> {
-        let events = self.events.read().unwrap();
+        let events = self.events.read().unwrap_or_else(|e| e.into_inner());
         Ok(events
             .iter()
             .filter(|e| e.timestamp >= from && e.timestamp <= to)
@@ -165,7 +165,7 @@ impl JournalStore for InMemoryJournalStore {
     }
 
     async fn evict_oldest(&self, max_entries: u64) -> StorageResult<u64> {
-        let mut events = self.events.write().unwrap();
+        let mut events = self.events.write().unwrap_or_else(|e| e.into_inner());
         let len = events.len();
         if len as u64 <= max_entries {
             return Ok(0);
@@ -191,29 +191,29 @@ impl InMemoryScenarioStore {
 #[async_trait]
 impl ScenarioStore for InMemoryScenarioStore {
     async fn get(&self, name: &str) -> StorageResult<Option<Scenario>> {
-        Ok(self.scenarios.read().unwrap().get(name).cloned())
+        Ok(self.scenarios.read().unwrap_or_else(|e| e.into_inner()).get(name).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<Scenario>> {
-        Ok(self.scenarios.read().unwrap().values().cloned().collect())
+        Ok(self.scenarios.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn set_state(&self, name: &str, state: &str) -> StorageResult<()> {
-        if let Some(scenario) = self.scenarios.write().unwrap().get_mut(name) {
+        if let Some(scenario) = self.scenarios.write().unwrap_or_else(|e| e.into_inner()).get_mut(name) {
             scenario.transition_to(state);
         }
         Ok(())
     }
 
     async fn reset(&self, name: &str) -> StorageResult<()> {
-        if let Some(scenario) = self.scenarios.write().unwrap().get_mut(name) {
+        if let Some(scenario) = self.scenarios.write().unwrap_or_else(|e| e.into_inner()).get_mut(name) {
             scenario.reset();
         }
         Ok(())
     }
 
     async fn reset_all(&self) -> StorageResult<()> {
-        for scenario in self.scenarios.write().unwrap().values_mut() {
+        for scenario in self.scenarios.write().unwrap_or_else(|e| e.into_inner()).values_mut() {
             scenario.reset();
         }
         Ok(())
@@ -243,11 +243,11 @@ impl InMemoryContractStore {
 #[async_trait]
 impl ContractStore for InMemoryContractStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<Contract>> {
-        Ok(self.contracts.read().unwrap().get(id).cloned())
+        Ok(self.contracts.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<Contract>> {
-        Ok(self.contracts.read().unwrap().values().cloned().collect())
+        Ok(self.contracts.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn insert(&self, contract: &Contract) -> StorageResult<()> {
@@ -259,7 +259,7 @@ impl ContractStore for InMemoryContractStore {
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.contracts.write().unwrap().remove(id).is_some())
+        Ok(self.contracts.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 }
 
@@ -278,29 +278,29 @@ impl InMemorySseStubStore {
 #[async_trait]
 impl crate::traits::SseStubStore for InMemorySseStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<SseStub>> {
-        Ok(self.stubs.read().unwrap().get(id).cloned())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<SseStub>> {
-        Ok(self.stubs.read().unwrap().values().cloned().collect())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn insert(&self, stub: &SseStub) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.stubs.write().unwrap().remove(id).is_some())
+        Ok(self.stubs.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 
     async fn find_by_url(&self, url: &str) -> StorageResult<Vec<SseStub>> {
-        let stubs = self.stubs.read().unwrap();
+        let stubs = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         Ok(stubs.values().filter(|s| s.matches_url(url)).cloned().collect())
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.stubs.write().unwrap().clear();
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 }
@@ -320,24 +320,24 @@ impl InMemoryWebSocketStubStore {
 #[async_trait]
 impl crate::traits::WebSocketStubStore for InMemoryWebSocketStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<WebSocketStub>> {
-        Ok(self.stubs.read().unwrap().get(id).cloned())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<WebSocketStub>> {
-        Ok(self.stubs.read().unwrap().values().cloned().collect())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn insert(&self, stub: &WebSocketStub) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.stubs.write().unwrap().remove(id).is_some())
+        Ok(self.stubs.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 
     async fn find_by_url(&self, url: &str) -> StorageResult<Vec<WebSocketStub>> {
-        let stubs = self.stubs.read().unwrap();
+        let stubs = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         Ok(stubs
             .values()
             .filter(|s| s.matches_url(url))
@@ -346,7 +346,7 @@ impl crate::traits::WebSocketStubStore for InMemoryWebSocketStubStore {
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.stubs.write().unwrap().clear();
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 }
@@ -366,24 +366,24 @@ impl InMemoryGraphqlStubStore {
 #[async_trait]
 impl crate::traits::GraphqlStubStore for InMemoryGraphqlStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<GraphqlStub>> {
-        Ok(self.stubs.read().unwrap().get(id).cloned())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<GraphqlStub>> {
-        Ok(self.stubs.read().unwrap().values().cloned().collect())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn insert(&self, stub: &GraphqlStub) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.stubs.write().unwrap().remove(id).is_some())
+        Ok(self.stubs.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.stubs.write().unwrap().clear();
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
     }
 }
@@ -403,24 +403,24 @@ impl InMemoryGrpcStubStore {
 #[async_trait]
 impl crate::traits::GrpcStubStore for InMemoryGrpcStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<GrpcStub>> {
-        Ok(self.stubs.read().unwrap().get(id).cloned())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned())
     }
 
     async fn get_all(&self) -> StorageResult<Vec<GrpcStub>> {
-        Ok(self.stubs.read().unwrap().values().cloned().collect())
+        Ok(self.stubs.read().unwrap_or_else(|e| e.into_inner()).values().cloned().collect())
     }
 
     async fn insert(&self, stub: &GrpcStub) -> StorageResult<()> {
-        self.stubs.write().unwrap().insert(stub.id, stub.clone());
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
     }
 
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
-        Ok(self.stubs.write().unwrap().remove(id).is_some())
+        Ok(self.stubs.write().unwrap_or_else(|e| e.into_inner()).remove(id).is_some())
     }
 
     async fn find_by_service_method(&self, service: &str, method: &str) -> StorageResult<Vec<GrpcStub>> {
-        let stubs = self.stubs.read().unwrap();
+        let stubs = self.stubs.read().unwrap_or_else(|e| e.into_inner());
         Ok(stubs
             .values()
             .filter(|s| s.service == service && s.method == method)
@@ -429,8 +429,50 @@ impl crate::traits::GrpcStubStore for InMemoryGrpcStubStore {
     }
 
     async fn clear(&self) -> StorageResult<()> {
-        self.stubs.write().unwrap().clear();
+        self.stubs.write().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
+    }
+}
+
+// `new()`-equivalent Default impls (these stores have no configuration).
+impl Default for InMemoryStubStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryJournalStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryScenarioStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryContractStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemorySseStubStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryWebSocketStubStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryGraphqlStubStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Default for InMemoryGrpcStubStore {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
