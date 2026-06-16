@@ -56,6 +56,48 @@ pub async fn create_grpc_stub(
     Ok((StatusCode::CREATED, Json(stub)))
 }
 
+pub async fn get_grpc_stub(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<GrpcStub>, StatusCode> {
+    match state.storage.grpc_stubs.get(&id).await {
+        Ok(Some(stub)) => Ok(Json(stub)),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+pub async fn update_grpc_stub(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(mut stub): Json<GrpcStub>,
+) -> Result<Json<GrpcStub>, StatusCode> {
+    // Verify it exists first.
+    state
+        .storage
+        .grpc_stubs
+        .get(&id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+
+    stub.id = id;
+    state
+        .storage
+        .grpc_stubs
+        .insert(&stub)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let event = serde_json::json!({
+        "type": "grpc_stub_updated",
+        "data": { "id": id.to_string() }
+    });
+    let _ = state.event_tx.send(event.to_string());
+
+    Ok(Json(stub))
+}
+
 pub async fn delete_grpc_stub(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,

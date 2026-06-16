@@ -173,6 +173,32 @@ pub async fn handle_graphql_request(
     GraphqlResponse::error("No matching GraphQL stub found")
 }
 
+/// Try to handle a request as GraphQL: returns `Some(response)` only if the
+/// body parses as a GraphQL request (has a non-empty `query`) AND a stored
+/// `GraphqlStub` matches it. Returns `None` otherwise so the caller can fall
+/// through to normal HTTP stub matching.
+///
+/// Unlike [`handle_graphql_request`], this does not hard-route by path and does
+/// not synthesize an error response when nothing matches — letting a plain HTTP
+/// stub on `/graphql` (or a GraphQL stub at `/api/graphql`) work as expected.
+pub async fn try_handle_graphql_request(
+    storage: &Arc<Storage>,
+    body: &str,
+) -> Option<GraphqlResponse> {
+    let gql_request = parse_graphql_body(body).ok()?;
+    if gql_request.query.trim().is_empty() {
+        return None;
+    }
+
+    let parsed = parse_graphql_request(&gql_request);
+    let stubs = storage.graphql_stubs.get_all().await.ok()?;
+
+    stubs
+        .iter()
+        .find(|stub| match_graphql_stub(stub, &parsed))
+        .map(GraphqlResponse::from_stub)
+}
+
 /// A GraphQL response to send back to the client.
 #[derive(Debug, Clone, Serialize)]
 pub struct GraphqlResponse {

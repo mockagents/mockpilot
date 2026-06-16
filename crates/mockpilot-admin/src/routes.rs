@@ -90,11 +90,27 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         )
         .route(
             "/websocket/stubs/{id}",
+            get(handlers::websocket_stubs::get_websocket_stub),
+        )
+        .route(
+            "/websocket/stubs/{id}",
+            put(handlers::websocket_stubs::update_websocket_stub),
+        )
+        .route(
+            "/websocket/stubs/{id}",
             delete(handlers::websocket_stubs::delete_websocket_stub),
         )
         // gRPC stubs
         .route("/grpc/stubs", get(handlers::grpc_stubs::list_grpc_stubs))
         .route("/grpc/stubs", post(handlers::grpc_stubs::create_grpc_stub))
+        .route(
+            "/grpc/stubs/{id}",
+            get(handlers::grpc_stubs::get_grpc_stub),
+        )
+        .route(
+            "/grpc/stubs/{id}",
+            put(handlers::grpc_stubs::update_grpc_stub),
+        )
         .route(
             "/grpc/stubs/{id}",
             delete(handlers::grpc_stubs::delete_grpc_stub),

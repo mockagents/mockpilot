@@ -97,28 +97,34 @@ impl HttpHandler {
             }
         }
 
-        // Check for GraphQL requests (POST /graphql)
-        if method == Method::POST && uri.path() == "/graphql" {
+        // Check for GraphQL requests: route any POST whose body is a GraphQL
+        // request to a matching GraphqlStub, regardless of path. Falls through
+        // to normal HTTP stub matching when no GraphQL stub matches (so a plain
+        // `POST /graphql` HTTP stub still works, and GraphQL can live at any
+        // path, e.g. /api/graphql).
+        if method == Method::POST && !body.is_empty() {
             let body_str = String::from_utf8(body.to_vec()).unwrap_or_default();
-            let gql_response =
-                crate::graphql::handle_graphql_request(&state.storage, &body_str).await;
-            let status =
-                StatusCode::from_u16(gql_response.status).unwrap_or(StatusCode::OK);
-            return axum::http::Response::builder()
-                .status(status)
-                .header("Content-Type", gql_response.content_type)
-                .body(Body::from(gql_response.body))
-                .unwrap_or_else(|_| {
-                    axum::http::Response::builder()
-                        .status(StatusCode::INTERNAL_SERVER_ERROR)
-                        .body(Body::from("GraphQL handler error"))
-                        .unwrap()
-                });
+            if let Some(gql_response) =
+                crate::graphql::try_handle_graphql_request(&state.storage, &body_str).await
+            {
+                let status =
+                    StatusCode::from_u16(gql_response.status).unwrap_or(StatusCode::OK);
+                return axum::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", gql_response.content_type)
+                    .body(Body::from(gql_response.body))
+                    .unwrap_or_else(|_| {
+                        axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("GraphQL handler error"))
+                            .unwrap()
+                    });
+            }
         }
 
         // Build IncomingRequest
         let incoming = mockpilot_core::matching::request_matcher::IncomingRequest {
-            method: HttpMethod::from_str(method.as_str()),
+            method: method.as_str().parse().unwrap_or(HttpMethod::Any),
             url: uri.to_string(),
             headers: extract_headers(&headers),
             query_params: extract_query_params(&uri),
@@ -760,25 +766,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_graphql_detection() {
+    async fn test_graphql_routes_to_matching_stub_else_falls_through() {
+        use mockpilot_core::stub::graphql::GraphqlStub;
+        use mockpilot_core::stub::{ResponseBody, ResponseDefinition};
+
         let state = make_state().await;
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
-
         let body = axum::body::Bytes::from(r#"{"query": "{ users { id } }"}"#);
+
+        // No GraphQL stub (and no HTTP stub) -> falls through to normal matching,
+        // which 404s. The old behavior always returned a GraphQL error here.
         let response = HttpHandler::handle_request(
-            State(state),
+            State(state.clone()),
             Method::POST,
             "/graphql".parse::<Uri>().unwrap(),
+            headers.clone(),
+            body.clone(),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // Add a matching GraphQL stub -> the request is now routed to it, even
+        // at a non-/graphql path.
+        let gql = GraphqlStub::new(ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Json(serde_json::json!({"data": {"users": []}}))),
+            ..Default::default()
+        });
+        state.storage.graphql_stubs.insert(&gql).await.unwrap();
+
+        let response = HttpHandler::handle_request(
+            State(state.clone()),
+            Method::POST,
+            "/api/graphql".parse::<Uri>().unwrap(),
             headers,
             body,
         )
         .await
         .into_response();
-
-        // GraphQL handler returns 200 with application/json even when no stub matches
-        // (it returns a GraphQL-style error, not a 404)
-        assert_ne!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.status(), StatusCode::OK);
         let ct = response.headers().get("Content-Type").unwrap().to_str().unwrap();
         assert_eq!(ct, "application/json");
     }
