@@ -12,6 +12,10 @@ services:
     environment:
       - MOCKPILOT_PORT=8080
       - MOCKPILOT_ADMIN_PORT=8081
+      # Admin API defaults to localhost-only. Inside Docker the container is the
+      # trust boundary, so bind to all interfaces to allow the mapped host port.
+      # Only publish 8081 to networks you trust — the admin API is unauthenticated.
+      - MOCKPILOT_ADMIN_BIND=0.0.0.0
       - MOCKPILOT_STORAGE_BACKEND=sqlite
       - MOCKPILOT_STORAGE_PATH=/data/mockpilot.db
     healthcheck:

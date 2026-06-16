@@ -86,23 +86,28 @@ pub async fn start_server_with_config(
         ),
     ));
 
+    let mock_bind = config.server.bind.clone();
+    let admin_bind = config.server.admin_bind.clone();
+
     // Start mock server and admin server concurrently
     let mock_handle = start_mock_server(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
         recording_processor.clone(),
+        mock_bind.clone(),
         mock_port,
     );
     let admin_handle = start_admin_server(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
+        admin_bind.clone(),
         admin_port,
     );
 
-    tracing::info!("Mock server listening on 0.0.0.0:{}", mock_port);
-    tracing::info!("Admin API listening on 0.0.0.0:{}", admin_port);
+    tracing::info!("Mock server listening on {}:{}", mock_bind, mock_port);
+    tracing::info!("Admin API listening on {}:{}", admin_bind, admin_port);
 
     tokio::try_join!(mock_handle, admin_handle)?;
     Ok(())
@@ -113,6 +118,7 @@ async fn start_mock_server(
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
+    bind: String,
     port: u16,
 ) -> Result<()> {
     let template_engine = Arc::new(TemplateEngine::new());
@@ -129,7 +135,7 @@ async fn start_mock_server(
         .fallback(any(mock_request_handler))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind, port)).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -192,6 +198,7 @@ async fn start_admin_server(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
+    bind: String,
     port: u16,
 ) -> Result<()> {
     let (event_tx, _) = tokio::sync::broadcast::channel::<String>(256);
@@ -207,7 +214,7 @@ async fn start_admin_server(
     });
     let app = admin_router(state);
 
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
+    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind, port)).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }

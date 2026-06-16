@@ -28,9 +28,15 @@ enum Commands {
         #[arg(short, long, default_value = "8081", env = "MOCKPILOT_ADMIN_PORT")]
         admin_port: u16,
 
-        /// Bind address
-        #[arg(short, long, default_value = "0.0.0.0")]
+        /// Bind address for the mock server
+        #[arg(short, long, default_value = "0.0.0.0", env = "MOCKPILOT_BIND")]
         bind: String,
+
+        /// Bind address for the admin API (defaults to localhost-only — the
+        /// admin API is unauthenticated; expose beyond 127.0.0.1 only when
+        /// network-isolated or behind an authenticating proxy)
+        #[arg(long, default_value = "127.0.0.1", env = "MOCKPILOT_ADMIN_BIND")]
+        admin_bind: String,
     },
 
     /// Import stubs from a file or directory
@@ -60,9 +66,12 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Start {
-            port, admin_port, ..
+            port,
+            admin_port,
+            bind,
+            admin_bind,
         } => {
-            commands::start::run(port, admin_port).await?;
+            commands::start::run(port, admin_port, bind, admin_bind).await?;
         }
         Commands::Import { path } => {
             commands::import::run(&path).await?;
@@ -90,10 +99,12 @@ mod tests {
                 port,
                 admin_port,
                 bind,
+                admin_bind,
             } => {
                 assert_eq!(port, 8080);
                 assert_eq!(admin_port, 8081);
                 assert_eq!(bind, "0.0.0.0");
+                assert_eq!(admin_bind, "127.0.0.1");
             }
             _ => panic!("Expected Start command"),
         }
@@ -124,6 +135,7 @@ mod tests {
                 port,
                 admin_port,
                 bind,
+                ..
             } => {
                 assert_eq!(port, 3000);
                 assert_eq!(admin_port, 3001);

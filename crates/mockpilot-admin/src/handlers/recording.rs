@@ -2,9 +2,60 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use mockpilot_core::recording::RecordingState;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::routes::AdminState;
+
+/// Validate a recording proxy target URL to prevent SSRF.
+///
+/// The recording proxy forwards every unmatched request to `target_url`, so an
+/// unvalidated value would let a caller reach internal services (cloud metadata
+/// at `169.254.169.254`, `localhost`, private subnets). We require an http(s)
+/// URL with a host and reject loopback / link-local / private / unspecified
+/// destinations.
+fn validate_target_url(raw: &str) -> Result<(), StatusCode> {
+    let parsed = url::Url::parse(raw).map_err(|_| StatusCode::BAD_REQUEST)?;
+
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            if domain.eq_ignore_ascii_case("localhost") {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        Some(url::Host::Ipv4(ip)) => {
+            if is_blocked_ip(IpAddr::V4(ip)) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if is_blocked_ip(IpAddr::V6(ip)) {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+        None => return Err(StatusCode::BAD_REQUEST),
+    }
+
+    Ok(())
+}
+
+/// Internal / non-routable addresses that must never be proxied to.
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +78,9 @@ pub async fn start_recording(
     State(state): State<Arc<AdminState>>,
     Json(req): Json<StartRecordingRequest>,
 ) -> Result<Json<RecordingState>, StatusCode> {
+    // Reject SSRF-prone targets before touching any state.
+    validate_target_url(&req.target_url)?;
+
     let mut recording = state.recording_state.write().await;
     if recording.active {
         return Err(StatusCode::CONFLICT);
@@ -116,6 +170,34 @@ mod tests {
         let json = serde_json::to_value(&response).unwrap();
         assert_eq!(json["message"], "Recording stopped");
         assert_eq!(json["interactionsCaptured"], 10);
+    }
+
+    #[test]
+    fn test_validate_target_url_accepts_public_https() {
+        assert!(validate_target_url("https://api.example.com").is_ok());
+        assert!(validate_target_url("http://example.com:8080/path").is_ok());
+        assert!(validate_target_url("https://93.184.216.34").is_ok());
+    }
+
+    #[test]
+    fn test_validate_target_url_rejects_non_http_schemes() {
+        assert!(validate_target_url("file:///etc/passwd").is_err());
+        assert!(validate_target_url("ftp://example.com").is_err());
+        assert!(validate_target_url("not a url").is_err());
+    }
+
+    #[test]
+    fn test_validate_target_url_rejects_internal_targets() {
+        // Cloud metadata endpoint (link-local)
+        assert!(validate_target_url("http://169.254.169.254/").is_err());
+        // Loopback and localhost
+        assert!(validate_target_url("http://127.0.0.1:22/").is_err());
+        assert!(validate_target_url("http://localhost/").is_err());
+        assert!(validate_target_url("http://[::1]/").is_err());
+        // Private ranges
+        assert!(validate_target_url("http://10.0.0.5/").is_err());
+        assert!(validate_target_url("http://192.168.1.1/").is_err());
+        assert!(validate_target_url("http://0.0.0.0/").is_err());
     }
 
     #[test]

@@ -242,16 +242,24 @@ impl StubStore for SqliteStubStore {
             let url_path = stub.request.url.static_path().map(|s| s.to_string());
             let method = stub.request.method.map(|m| m.to_string());
 
+            // Propagate serialization failures instead of silently storing "" —
+            // an empty string would later fail to deserialize and the stub would
+            // vanish despite a successful (201) create.
+            let request_json = serde_json::to_string(&stub.request)?;
+            let response_json = serde_json::to_string(&stub.response)?;
+            let scenario_json = stub.scenario.as_ref().map(serde_json::to_string).transpose()?;
+            let metadata_json = serde_json::to_string(&stub.metadata)?;
+
             conn.execute(
                 "INSERT OR REPLACE INTO stubs (id, name, priority, request_json, response_json, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, url_path, method, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     stub.id.to_string(),
                     stub.name,
                     stub.priority,
-                    serde_json::to_string(&stub.request).unwrap_or_default(),
-                    serde_json::to_string(&stub.response).unwrap_or_default(),
-                    stub.scenario.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()),
-                    serde_json::to_string(&stub.metadata).unwrap_or_default(),
+                    request_json,
+                    response_json,
+                    scenario_json,
+                    metadata_json,
                     stub.persistent,
                     stub.insertion_index as i64,
                     stub.hit_count as i64,
@@ -331,16 +339,20 @@ impl StubStore for SqliteStubStore {
             for stub in &stubs {
                 let url_path = stub.request.url.static_path().map(|s| s.to_string());
                 let method = stub.request.method.map(|m| m.to_string());
+                let request_json = serde_json::to_string(&stub.request)?;
+                let response_json = serde_json::to_string(&stub.response)?;
+                let scenario_json = stub.scenario.as_ref().map(serde_json::to_string).transpose()?;
+                let metadata_json = serde_json::to_string(&stub.metadata)?;
                 tx.execute(
                     "INSERT OR REPLACE INTO stubs (id, name, priority, request_json, response_json, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, url_path, method, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         stub.id.to_string(),
                         stub.name,
                         stub.priority,
-                        serde_json::to_string(&stub.request).unwrap_or_default(),
-                        serde_json::to_string(&stub.response).unwrap_or_default(),
-                        stub.scenario.as_ref().map(|s| serde_json::to_string(s).unwrap_or_default()),
-                        serde_json::to_string(&stub.metadata).unwrap_or_default(),
+                        request_json,
+                        response_json,
+                        scenario_json,
+                        metadata_json,
                         stub.persistent,
                         stub.insertion_index as i64,
                         stub.hit_count as i64,
@@ -408,15 +420,18 @@ impl JournalStore for SqliteJournalStore {
             let conn = pool
                 .get()
                 .map_err(|e| StorageError::Database(e.to_string()))?;
+            let request_json = serde_json::to_string(&event.request)?;
+            let response_json = event.response.as_ref().map(serde_json::to_string).transpose()?;
+            let match_result_json = event.match_result.as_ref().map(serde_json::to_string).transpose()?;
             conn.execute(
                 "INSERT INTO journal (id, stub_id, was_matched, request_json, response_json, match_result_json, request_url, request_method, timestamp, duration_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     event.id.to_string(),
                     event.stub_id.map(|id| id.to_string()),
                     event.was_matched,
-                    serde_json::to_string(&event.request).unwrap_or_default(),
-                    event.response.as_ref().map(|r| serde_json::to_string(r).unwrap_or_default()),
-                    event.match_result.as_ref().map(|m| serde_json::to_string(m).unwrap_or_default()),
+                    request_json,
+                    response_json,
+                    match_result_json,
                     event.request.url,
                     event.request.method,
                     event.timestamp.to_rfc3339(),
@@ -718,7 +733,7 @@ impl ScenarioStore for SqliteScenarioStore {
             if let Some(json) = json {
                 if let Ok(mut scenario) = serde_json::from_str::<Scenario>(&json) {
                     scenario.transition_to(&state);
-                    let updated_json = serde_json::to_string(&scenario).unwrap_or_default();
+                    let updated_json = serde_json::to_string(&scenario)?;
                     conn.execute(
                         "UPDATE scenarios SET scenario_json = ?1, current_state = ?2, last_transition_at = ?3 WHERE name = ?4",
                         params![updated_json, state, now, name],
@@ -761,7 +776,7 @@ impl ScenarioStore for SqliteScenarioStore {
             let conn = pool
                 .get()
                 .map_err(|e| StorageError::Database(e.to_string()))?;
-            let json = serde_json::to_string(&scenario).unwrap_or_default();
+            let json = serde_json::to_string(&scenario)?;
             conn.execute(
                 "INSERT OR REPLACE INTO scenarios (name, scenario_json, current_state, namespace, last_transition_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
@@ -853,7 +868,7 @@ impl ContractStore for SqliteContractStore {
             let conn = pool
                 .get()
                 .map_err(|e| StorageError::Database(e.to_string()))?;
-            let json = serde_json::to_string(&contract).unwrap_or_default();
+            let json = serde_json::to_string(&contract)?;
             conn.execute(
                 "INSERT OR REPLACE INTO contracts (id, name, data, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![

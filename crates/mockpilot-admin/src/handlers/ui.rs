@@ -1,8 +1,11 @@
 use axum::body::Body;
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
+
+#[cfg(feature = "embed-ui")]
 use rust_embed::Embed;
 
+#[cfg(feature = "embed-ui")]
 #[derive(Embed)]
 #[folder = "../../ui/dist/"]
 struct UiAssets;
@@ -19,6 +22,7 @@ pub async fn serve_ui_assets(
     serve_embedded_file(&path)
 }
 
+#[cfg(feature = "embed-ui")]
 fn serve_embedded_file(path: &str) -> axum::http::Response<Body> {
     match UiAssets::get(path) {
         Some(content) => {
@@ -36,23 +40,39 @@ fn serve_embedded_file(path: &str) -> axum::http::Response<Body> {
             builder.body(Body::from(content.data.to_vec())).unwrap()
         }
         None => {
-            // SPA fallback: serve index.html for any non-file path
+            // SPA fallback: serve index.html for any non-file path.
             match UiAssets::get("index.html") {
                 Some(content) => axum::http::Response::builder()
                     .status(StatusCode::OK)
                     .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
                     .body(Body::from(content.data.to_vec()))
                     .unwrap(),
-                None => axum::http::Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .body(Body::from("UI not available"))
-                    .unwrap(),
+                // The crate was built with `embed-ui` but `ui/dist/` was empty
+                // (UI not built). Serve a helpful placeholder instead of 404.
+                None => ui_not_built_response(),
             }
         }
     }
 }
 
+#[cfg(not(feature = "embed-ui"))]
+fn serve_embedded_file(_path: &str) -> axum::http::Response<Body> {
+    ui_not_built_response()
+}
+
+fn ui_not_built_response() -> axum::http::Response<Body> {
+    axum::http::Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(
+            "MockPilot admin UI is not available in this build.\n\
+             Build it with `cd ui && npm install && npm run build`, then rebuild \
+             the server with the `embed-ui` feature (enabled by default).",
+        ))
+        .unwrap()
+}
+
+#[cfg(feature = "embed-ui")]
 fn mime_from_ext(path: &str) -> &'static str {
     match path.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",

@@ -10,6 +10,9 @@ services:
     environment:
       - MOCKPILOT_PORT=8080
       - MOCKPILOT_ADMIN_PORT=8081
+      # Admin API defaults to localhost-only; the container is the trust boundary
+      # inside Docker. Only publish 8081 to networks you trust (no auth).
+      - MOCKPILOT_ADMIN_BIND=0.0.0.0
       - MOCKPILOT_STORAGE_BACKEND=postgres
       - MOCKPILOT_POSTGRES_URL=postgresql://mockpilot:mockpilot@postgres:5432/mockpilot
     depends_on:

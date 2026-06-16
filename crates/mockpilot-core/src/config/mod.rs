@@ -18,7 +18,14 @@ pub struct MockPilotConfig {
 pub struct ServerConfig {
     pub port: u16,
     pub admin_port: u16,
+    /// Bind address for the mock server. Defaults to `0.0.0.0` so mocks are
+    /// reachable from other hosts/containers.
     pub bind: String,
+    /// Bind address for the admin API. Defaults to `127.0.0.1` — the admin API
+    /// has no authentication and can create/delete stubs, start recordings
+    /// (SSRF surface), read the journal, and reset all state, so it must not be
+    /// exposed beyond localhost by default. Override with care.
+    pub admin_bind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +91,7 @@ impl Default for ServerConfig {
             port: 8080,
             admin_port: 8081,
             bind: "0.0.0.0".to_string(),
+            admin_bind: "127.0.0.1".to_string(),
         }
     }
 }
@@ -146,6 +154,7 @@ mod tests {
         assert_eq!(config.server.port, 8080);
         assert_eq!(config.server.admin_port, 8081);
         assert_eq!(config.server.bind, "0.0.0.0");
+        assert_eq!(config.server.admin_bind, "127.0.0.1");
         assert!(config.journal.enabled);
         assert_eq!(config.journal.max_entries, 10_000);
         assert!(config.ui.enabled);
