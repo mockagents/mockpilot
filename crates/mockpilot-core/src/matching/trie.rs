@@ -321,7 +321,7 @@ mod tests {
 
     fn make_request(method: &str, url: &str) -> IncomingRequest {
         IncomingRequest {
-            method: HttpMethod::from_str(method),
+            method: method.parse().unwrap_or(HttpMethod::Any),
             url: url.to_string(),
             headers: HashMap::new(),
             query_params: HashMap::new(),

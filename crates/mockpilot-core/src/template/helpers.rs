@@ -1,4 +1,6 @@
-use handlebars::{Context, Handlebars, Helper, HelperResult, Output, RenderContext, RenderError};
+use handlebars::{
+    Context, Handlebars, Helper, HelperResult, Output, RenderContext, RenderErrorReason,
+};
 use rand::Rng;
 
 /// {{now}} - Returns current ISO 8601 timestamp
@@ -167,7 +169,7 @@ impl handlebars::HelperDef for JsonPathHelper {
                 }
             }
             Err(_) => {
-                return Err(RenderError::new(format!("Invalid JSONPath: {}", path)));
+                return Err(RenderErrorReason::Other(format!("Invalid JSONPath: {}", path)).into());
             }
         }
         Ok(())
@@ -218,7 +220,11 @@ impl handlebars::HelperDef for MathHelper {
                     0.0
                 }
             }
-            _ => return Err(RenderError::new(format!("Unknown math operator: {}", op))),
+            _ => {
+                return Err(
+                    RenderErrorReason::Other(format!("Unknown math operator: {}", op)).into(),
+                )
+            }
         };
 
         // Print as integer if it's a whole number

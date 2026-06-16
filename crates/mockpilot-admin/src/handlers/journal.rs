@@ -112,7 +112,7 @@ pub struct StubMatchDetail {
 
 fn recorded_to_incoming(req: &RecordedRequest) -> IncomingRequest {
     IncomingRequest {
-        method: HttpMethod::from_str(&req.method),
+        method: req.method.parse().unwrap_or(HttpMethod::Any),
         url: req.url.clone(),
         headers: req.headers.clone(),
         query_params: req.query_params.clone(),
@@ -121,20 +121,41 @@ fn recorded_to_incoming(req: &RecordedRequest) -> IncomingRequest {
     }
 }
 
+/// Near-miss analysis is an interactive debugging aid (scores every analysed
+/// request against every stub), not a polling endpoint. `limit` defaults to 20
+/// and is capped at 100; `offset` pages through the journal.
 pub async fn get_near_misses(
     State(state): State<Arc<AdminState>>,
+    Query(query): Query<JournalQuery>,
 ) -> Result<Json<NearMissResponse>, StatusCode> {
-    // Get last 20 unmatched requests from journal
+    const MAX_NEAR_MISSES: u64 = 100;
+    let limit = query.limit.unwrap_or(20).min(MAX_NEAR_MISSES);
+    let offset = query.offset.unwrap_or(0);
+
+    // Over-fetch a bounded window (matched events get filtered out), then keep
+    // at most `limit` unmatched events to analyse.
+    let window = limit.saturating_mul(5).clamp(50, 500);
     let events = state
         .storage
         .journal
-        .get_recent(100, 0)
+        .get_recent(window, offset)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let unmatched: Vec<&ServeEvent> = events.iter().filter(|e| !e.was_matched).take(20).collect();
+    let unmatched: Vec<&ServeEvent> = events
+        .iter()
+        .filter(|e| !e.was_matched)
+        .take(limit as usize)
+        .collect();
 
-    // Get all stubs
+    // Nothing to analyse — skip the (potentially large) stub table scan.
+    if unmatched.is_empty() {
+        return Ok(Json(NearMissResponse {
+            near_misses: vec![],
+        }));
+    }
+
+    // Single stub fetch shared across all analysed events.
     let stubs = state
         .storage
         .stubs

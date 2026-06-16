@@ -189,7 +189,7 @@ fn find_matching_stub<'a>(
     request: &RecordedRequest,
     stubs: &'a [StubMapping],
 ) -> Option<&'a StubMapping> {
-    let req_method = HttpMethod::from_str(&request.method);
+    let req_method = request.method.parse().unwrap_or(HttpMethod::Any);
     let req_path = request.url.split('?').next().unwrap_or(&request.url);
 
     stubs.iter().find(|stub| {

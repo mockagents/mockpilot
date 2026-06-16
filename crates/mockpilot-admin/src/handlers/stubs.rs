@@ -89,6 +89,8 @@ pub async fn update_stub(
     stub.created_at = existing.created_at;
     stub.updated_at = chrono::Utc::now();
     stub.hit_count = existing.hit_count;
+    // Preserve match history — clients don't send last_hit_at on update.
+    stub.last_hit_at = existing.last_hit_at;
 
     state
         .storage
@@ -144,6 +146,10 @@ pub async fn delete_stub(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Maximum number of items accepted in a single batch create/delete request.
+/// Larger imports should be split into multiple calls.
+const MAX_BATCH_SIZE: usize = 1_000;
+
 #[derive(serde::Deserialize)]
 pub struct BatchCreateRequest {
     pub stubs: Vec<StubMapping>,
@@ -153,6 +159,9 @@ pub async fn create_batch(
     State(state): State<Arc<AdminState>>,
     Json(batch): Json<BatchCreateRequest>,
 ) -> Result<(StatusCode, Json<StubListResponse>), StatusCode> {
+    if batch.stubs.len() > MAX_BATCH_SIZE {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     let mut stubs = batch.stubs;
     let now = chrono::Utc::now();
 
@@ -203,6 +212,9 @@ pub async fn delete_batch(
     State(state): State<Arc<AdminState>>,
     Json(batch): Json<BatchDeleteRequest>,
 ) -> Result<Json<BatchDeleteResponse>, StatusCode> {
+    if batch.ids.len() > MAX_BATCH_SIZE {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
     // Delete from storage FIRST. If this fails we return 500 without having
     // touched the in-memory router, keeping the two in sync (see MP-006).
     let deleted = state

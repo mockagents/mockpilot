@@ -92,7 +92,7 @@ impl RecordingProcessor {
         }
 
         let request = RequestPattern {
-            method: Some(HttpMethod::from_str(&interaction.request.method)),
+            method: Some(interaction.request.method.parse().unwrap_or(HttpMethod::Any)),
             url: UrlPattern::UrlPath(
                 interaction.request.url.split('?').next().unwrap_or(&interaction.request.url).to_string(),
             ),

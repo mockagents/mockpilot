@@ -36,9 +36,12 @@ impl fmt::Display for HttpMethod {
     }
 }
 
-impl HttpMethod {
-    pub fn from_str(s: &str) -> Self {
-        match s.to_uppercase().as_str() {
+impl std::str::FromStr for HttpMethod {
+    /// Parsing is infallible: any unrecognized method maps to `HttpMethod::Any`.
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_uppercase().as_str() {
             "GET" => HttpMethod::Get,
             "POST" => HttpMethod::Post,
             "PUT" => HttpMethod::Put,
@@ -48,7 +51,7 @@ impl HttpMethod {
             "OPTIONS" => HttpMethod::Options,
             "TRACE" => HttpMethod::Trace,
             _ => HttpMethod::Any,
-        }
+        })
     }
 }
 
@@ -270,13 +273,22 @@ mod tests {
 
     fn make_request(method: &str, url: &str) -> IncomingRequest {
         IncomingRequest {
-            method: HttpMethod::from_str(method),
+            method: method.parse().unwrap_or(HttpMethod::Any),
             url: url.to_string(),
             headers: HashMap::new(),
             query_params: HashMap::new(),
             cookies: HashMap::new(),
             body: None,
         }
+    }
+
+    #[test]
+    fn http_method_from_str_parses_case_insensitively() {
+        assert_eq!("get".parse::<HttpMethod>().unwrap(), HttpMethod::Get);
+        assert_eq!("POST".parse::<HttpMethod>().unwrap(), HttpMethod::Post);
+        assert_eq!("Delete".parse::<HttpMethod>().unwrap(), HttpMethod::Delete);
+        // Unknown methods map to Any (parsing is infallible).
+        assert_eq!("WEIRD".parse::<HttpMethod>().unwrap(), HttpMethod::Any);
     }
 
     #[test]

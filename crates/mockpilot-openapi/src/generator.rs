@@ -87,7 +87,7 @@ impl StubGenerator {
             .unwrap_or_else(|| format!("{} {}", method, path));
 
         let request = RequestPattern {
-            method: Some(HttpMethod::from_str(method)),
+            method: Some(method.parse().unwrap_or(HttpMethod::Any)),
             url: UrlPattern::UrlPath(path.to_string()),
             headers: HashMap::new(),
             query_params: HashMap::new(),
