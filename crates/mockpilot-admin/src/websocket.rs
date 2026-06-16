@@ -85,7 +85,15 @@ async fn handle_ws(
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        // The channel capacity (256, see start_admin_server) was
+                        // exceeded and this client missed `missed` events. Tell
+                        // it so the UI can resync instead of showing stale state.
+                        let notice = format!(r#"{{"type":"lagged","missed":{}}}"#, missed);
+                        if sender.send(Message::Text(notice.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }

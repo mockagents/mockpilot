@@ -1,3 +1,4 @@
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use mockpilot_core::matching::StubRouter;
@@ -121,6 +122,9 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         // Embedded UI
         .route("/__admin/ui", get(handlers::ui::serve_ui_index))
         .route("/__admin/ui/{*path}", get(handlers::ui::serve_ui_assets))
+        // Cap request bodies (e.g. /stubs/batch, /openapi/import) so a huge
+        // payload can't exhaust process memory. 16 MiB covers large specs.
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }

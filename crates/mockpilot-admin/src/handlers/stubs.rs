@@ -203,21 +203,21 @@ pub async fn delete_batch(
     State(state): State<Arc<AdminState>>,
     Json(batch): Json<BatchDeleteRequest>,
 ) -> Result<Json<BatchDeleteResponse>, StatusCode> {
-    // Remove from router first
-    let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
-    for id in &batch.ids {
-        if let Ok(Some(stub)) = state.storage.stubs.get(id).await {
-            router.remove_stub(&stub);
-        }
-    }
-    drop(router);
-
+    // Delete from storage FIRST. If this fails we return 500 without having
+    // touched the in-memory router, keeping the two in sync (see MP-006).
     let deleted = state
         .storage
         .stubs
         .delete_batch(&batch.ids)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Storage delete succeeded — now remove from the router index.
+    let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
+    for id in &batch.ids {
+        router.remove_stub_by_id(id);
+    }
+    drop(router);
 
     // Publish events for each deleted stub
     for id in &batch.ids {

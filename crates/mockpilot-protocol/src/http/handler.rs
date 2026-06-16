@@ -234,8 +234,10 @@ impl HttpHandler {
                     Some(ResponseBody::Json(v)) => serde_json::to_string(v).unwrap_or_default(),
                     Some(ResponseBody::Template(t)) => {
                         state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
-                            tracing::warn!("Template render error: {}", e);
-                            format!("{{\"error\": \"template error: {}\"}}", e)
+                            // Log the full error server-side; return a generic
+                            // body so template internals don't leak to clients.
+                            tracing::warn!("Template render error for stub {}: {}", stub.id, e);
+                            r#"{"error":"internal mock server error"}"#.to_string()
                         })
                     }
                     _ => String::new(),

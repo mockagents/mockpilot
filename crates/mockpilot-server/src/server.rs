@@ -179,16 +179,20 @@ async fn mock_request_handler(
 
     // Not a WebSocket request — decompose and forward to HTTP handler
     let (parts, body) = req.into_parts();
-    let body_bytes = axum::body::to_bytes(body, 10 * 1024 * 1024)
-        .await
-        .unwrap_or_default();
+    let body_bytes = match axum::body::to_bytes(body, 10 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        // Body exceeded the 10 MiB limit or the connection dropped mid-body.
+        // Returning an empty body here would silently break body matching, so
+        // surface it explicitly instead.
+        Err(_) => return axum::http::StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
 
     HttpHandler::handle_request(
         State(state),
         parts.method,
         parts.uri,
         parts.headers,
-        body_bytes.into(),
+        body_bytes,
     )
     .await
     .into_response()
@@ -201,6 +205,9 @@ async fn start_admin_server(
     bind: String,
     port: u16,
 ) -> Result<()> {
+    // Event bus for the admin WebSocket. Capacity 256: if a client falls more
+    // than 256 events behind, it gets a `{"type":"lagged","missed":N}` notice
+    // (see ws_handler) rather than silently missing events.
     let (event_tx, _) = tokio::sync::broadcast::channel::<String>(256);
     let plugin_registry = Arc::new(RwLock::new(
         mockpilot_plugin::PluginRegistry::new("plugins"),
