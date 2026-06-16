@@ -1,0 +1,10 @@
+[book]
+authors = ["MockPilot Contributors"]
+language = "en"
+multilingual = false
+src = "src"
+title = "MockPilot Documentation"
+
+[output.html]
+default-theme = "navy"
+git-repository-url = "https://github.com/mockpilot/mockpilot"

@@ -1,0 +1,994 @@
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::IntoResponse;
+use mockpilot_core::journal::{RecordedRequest, RecordedResponse, ServeEvent};
+use mockpilot_core::matching::{HttpMethod, MatchResult, StubRouter};
+use mockpilot_core::recording::{RecordedInteraction, RecordingProcessor, RecordingState};
+use mockpilot_core::stub::{ResponseBody, StubMapping};
+use mockpilot_core::template::TemplateEngine;
+use mockpilot_storage::traits::Storage;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::RwLock;
+
+/// Shared application state for the HTTP handler.
+pub struct AppState {
+    pub storage: Arc<Storage>,
+    pub router: Arc<RwLock<StubRouter>>,
+    pub template_engine: Arc<TemplateEngine>,
+    pub recording_state: Arc<RwLock<RecordingState>>,
+    pub recording_processor: Arc<RwLock<RecordingProcessor>>,
+    pub http_client: reqwest::Client,
+}
+
+pub struct HttpHandler;
+
+impl HttpHandler {
+    /// Handle an incoming HTTP request: match against stubs, return response.
+    pub async fn handle_request(
+        State(state): State<Arc<AppState>>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> impl IntoResponse {
+        let start = Instant::now();
+
+        // Check for SSE requests first
+        if let Some(sse_response) =
+            crate::sse::SseHandler::try_handle(&state.storage, &uri, &headers).await
+        {
+            return sse_response;
+        }
+
+        // Check for gRPC requests (content-type contains "grpc")
+        {
+            let req_headers = extract_headers(&headers);
+            if method == Method::POST && crate::grpc::GrpcHandler::is_grpc_request(&req_headers) {
+                let body_str = if body.is_empty() {
+                    None
+                } else {
+                    String::from_utf8(body.to_vec()).ok()
+                };
+                if let Some(grpc_response) = crate::grpc::GrpcHandler::handle(
+                    &state.storage,
+                    uri.path(),
+                    body_str.as_deref(),
+                )
+                .await
+                {
+                    // Apply delay if configured
+                    if let Some(delay_ms) = grpc_response.delay_ms {
+                        if delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                    }
+
+                    let response_body =
+                        serde_json::to_string(&grpc_response.body).unwrap_or_default();
+                    return axum::http::Response::builder()
+                        .status(StatusCode::OK)
+                        .header("Content-Type", "application/grpc+json")
+                        .header("grpc-status", grpc_response.grpc_status.to_string())
+                        .body(Body::from(response_body))
+                        .unwrap_or_else(|_| {
+                            axum::http::Response::builder()
+                                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                                .body(Body::from("gRPC handler error"))
+                                .unwrap()
+                        });
+                }
+                // If no gRPC stub matched, return gRPC-formatted not-found
+                return axum::http::Response::builder()
+                    .status(StatusCode::OK)
+                    .header("Content-Type", "application/grpc+json")
+                    .header("grpc-status", "5") // NOT_FOUND
+                    .body(Body::from(
+                        r#"{"error":"No matching gRPC stub found"}"#,
+                    ))
+                    .unwrap_or_else(|_| {
+                        axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("gRPC handler error"))
+                            .unwrap()
+                    });
+            }
+        }
+
+        // Check for GraphQL requests (POST /graphql)
+        if method == Method::POST && uri.path() == "/graphql" {
+            let body_str = String::from_utf8(body.to_vec()).unwrap_or_default();
+            let gql_response =
+                crate::graphql::handle_graphql_request(&state.storage, &body_str).await;
+            let status =
+                StatusCode::from_u16(gql_response.status).unwrap_or(StatusCode::OK);
+            return axum::http::Response::builder()
+                .status(status)
+                .header("Content-Type", gql_response.content_type)
+                .body(Body::from(gql_response.body))
+                .unwrap_or_else(|_| {
+                    axum::http::Response::builder()
+                        .status(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(Body::from("GraphQL handler error"))
+                        .unwrap()
+                });
+        }
+
+        // Build IncomingRequest
+        let incoming = mockpilot_core::matching::request_matcher::IncomingRequest {
+            method: HttpMethod::from_str(method.as_str()),
+            url: uri.to_string(),
+            headers: extract_headers(&headers),
+            query_params: extract_query_params(&uri),
+            cookies: extract_cookies(&headers),
+            body: if body.is_empty() {
+                None
+            } else {
+                String::from_utf8(body.to_vec()).ok()
+            },
+        };
+
+        // Find candidate stubs from trie
+        let router = state.router.read().await;
+        let candidates = router.find_candidates(&incoming);
+        drop(router);
+
+        // Full match against candidates
+        let mut best_match: Option<(StubMapping, MatchResult)> = None;
+
+        for stub_id in candidates {
+            if let Ok(Some(stub)) = state.storage.stubs.get(&stub_id).await {
+                let result = stub.request.match_request(&incoming);
+                if result.is_exact {
+                    // Check scenario state if stub has scenario requirements
+                    if let Some(ref scenario_ref) = stub.scenario {
+                        if let Some(ref required_state) = scenario_ref.required_state {
+                            // Get or create scenario
+                            let scenario = state.storage.scenarios.get(&scenario_ref.name).await;
+                            let current_state = match scenario {
+                                Ok(Some(s)) => {
+                                    // Check timeout
+                                    if s.is_timed_out() {
+                                        if let Some(ref timeout) = s.timeout {
+                                            let _ = state.storage.scenarios.set_state(
+                                                &scenario_ref.name,
+                                                &timeout.target_state,
+                                            ).await;
+                                            timeout.target_state.clone()
+                                        } else {
+                                            s.current_state.clone()
+                                        }
+                                    } else {
+                                        s.current_state.clone()
+                                    }
+                                }
+                                _ => {
+                                    // Auto-create scenario with "Started" state
+                                    let new_scenario = mockpilot_core::scenario::Scenario::new(
+                                        &scenario_ref.name,
+                                    );
+                                    let _ = state
+                                        .storage
+                                        .scenarios
+                                        .create_or_update(&new_scenario)
+                                        .await;
+                                    mockpilot_core::scenario::Scenario::STARTED.to_string()
+                                }
+                            };
+
+                            if current_state != *required_state {
+                                // State doesn't match, skip this stub (treat as near-miss)
+                                if let Some((_, ref best_result)) = best_match {
+                                    if result.distance < best_result.distance {
+                                        best_match = Some((stub, result));
+                                    }
+                                } else {
+                                    best_match = Some((stub, result));
+                                }
+                                continue; // Don't accept as exact match
+                            }
+                        }
+                    }
+                    best_match = Some((stub, result));
+                    break; // Exact match found, stop searching
+                }
+                // Track closest near-miss for debugging
+                if let Some((_, ref best_result)) = best_match {
+                    if result.distance < best_result.distance {
+                        best_match = Some((stub, result));
+                    }
+                } else {
+                    best_match = Some((stub, result));
+                }
+            }
+        }
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        match best_match {
+            Some((stub, match_result)) if match_result.is_exact => {
+                // Apply response delay if configured
+                if let Some(ref delay) = stub.response.delay {
+                    apply_delay(delay).await;
+                }
+
+                // Build HTTP response
+                let status =
+                    StatusCode::from_u16(stub.response.status).unwrap_or(StatusCode::OK);
+
+                // Build template context for dynamic response rendering
+                let req_headers = extract_headers(&headers);
+                let req_query = extract_query_params(&uri);
+                let template_ctx = TemplateEngine::build_context(
+                    method.as_str(),
+                    &uri.to_string(),
+                    &req_headers,
+                    &req_query,
+                    incoming.body.as_deref(),
+                );
+
+                let body_str = match &stub.response.body {
+                    Some(ResponseBody::Literal(s)) => s.clone(),
+                    Some(ResponseBody::Json(v)) => serde_json::to_string(v).unwrap_or_default(),
+                    Some(ResponseBody::Template(t)) => {
+                        state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
+                            tracing::warn!("Template render error: {}", e);
+                            format!("{{\"error\": \"template error: {}\"}}", e)
+                        })
+                    }
+                    _ => String::new(),
+                };
+
+                // Record serve event
+                let recorded_request = RecordedRequest {
+                    method: method.to_string(),
+                    url: uri.to_string(),
+                    headers: extract_headers(&headers),
+                    query_params: extract_query_params(&uri),
+                    body: incoming.body,
+                };
+
+                let recorded_response = RecordedResponse {
+                    status: stub.response.status,
+                    headers: stub
+                        .response
+                        .headers
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.join(", ")))
+                        .collect(),
+                    body: Some(body_str.clone()),
+                };
+
+                let event = ServeEvent::matched(
+                    stub.id,
+                    recorded_request,
+                    recorded_response,
+                    match_result,
+                    duration_ms,
+                );
+                let _ = state.storage.journal.add(&event).await;
+
+                // Transition scenario state if configured
+                if let Some(ref scenario_ref) = stub.scenario {
+                    if let Some(ref new_state) = scenario_ref.new_state {
+                        let _ = state
+                            .storage
+                            .scenarios
+                            .set_state(&scenario_ref.name, new_state)
+                            .await;
+                    }
+                }
+
+                // Build response with headers
+                let mut response = axum::http::Response::builder().status(status);
+                for (name, values) in &stub.response.headers {
+                    for value in values {
+                        response = response.header(name, value);
+                    }
+                }
+                response
+                    .body(Body::from(body_str))
+                    .unwrap_or_else(|_| {
+                        axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("Internal error"))
+                            .unwrap()
+                    })
+            }
+            _ => {
+                // No match found — check if recording proxy is active
+                let recording = state.recording_state.read().await;
+                let proxy_result = if recording.active {
+                    let target_url = recording.target_url.clone();
+                    let url_filters = recording.url_filters.clone();
+                    drop(recording);
+
+                    // Check URL filters — if filters set, only proxy matching URLs
+                    let path = uri.path();
+                    let should_proxy = url_filters.is_empty()
+                        || url_filters.iter().any(|f| path.contains(f));
+
+                    if should_proxy {
+                        proxy_to_target(
+                            &state,
+                            &target_url,
+                            &method,
+                            &uri,
+                            &headers,
+                            &body,
+                            &incoming,
+                        )
+                        .await
+                    } else {
+                        None
+                    }
+                } else {
+                    drop(recording);
+                    None
+                };
+
+                if let Some(proxy_response) = proxy_result {
+                    return proxy_response;
+                }
+
+                // Record as unmatched
+                let recorded_request = RecordedRequest {
+                    method: method.to_string(),
+                    url: uri.to_string(),
+                    headers: extract_headers(&headers),
+                    query_params: extract_query_params(&uri),
+                    body: incoming.body,
+                };
+
+                let match_result = best_match
+                    .map(|(_, r)| r)
+                    .unwrap_or_else(|| MatchResult::no_match("No stubs configured"));
+
+                let event = ServeEvent::unmatched(recorded_request, match_result);
+                let _ = state.storage.journal.add(&event).await;
+
+                axum::http::Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        r#"{"status":"error","message":"No matching stub found"}"#,
+                    ))
+                    .unwrap()
+            }
+        }
+    }
+}
+
+/// Forward a request to the recording target URL and capture the interaction.
+async fn proxy_to_target(
+    state: &Arc<AppState>,
+    target_url: &str,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &axum::body::Bytes,
+    incoming: &mockpilot_core::matching::request_matcher::IncomingRequest,
+) -> Option<axum::http::Response<Body>> {
+    let target = format!(
+        "{}{}{}",
+        target_url.trim_end_matches('/'),
+        uri.path(),
+        uri.query().map(|q| format!("?{}", q)).unwrap_or_default()
+    );
+
+    // Build reqwest request, forwarding all headers except Host
+    let mut req_builder = match *method {
+        Method::GET => state.http_client.get(&target),
+        Method::POST => state.http_client.post(&target),
+        Method::PUT => state.http_client.put(&target),
+        Method::DELETE => state.http_client.delete(&target),
+        Method::PATCH => state.http_client.patch(&target),
+        Method::HEAD => state.http_client.head(&target),
+        _ => state.http_client.request(method.clone(), &target),
+    };
+
+    for (name, value) in headers.iter() {
+        if name.as_str().to_lowercase() != "host" {
+            if let Ok(v) = value.to_str() {
+                req_builder = req_builder.header(name.as_str(), v);
+            }
+        }
+    }
+
+    if !body.is_empty() {
+        req_builder = req_builder.body(body.to_vec());
+    }
+
+    let response = match req_builder.send().await {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!("Recording proxy error: {}", e);
+            return None;
+        }
+    };
+
+    // Capture response
+    let resp_status = response.status().as_u16();
+    let resp_headers: HashMap<String, String> = response
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+        .collect();
+    let resp_body = response.text().await.unwrap_or_default();
+
+    // Record the interaction
+    let recorded_request = RecordedRequest {
+        method: method.to_string(),
+        url: uri.to_string(),
+        headers: extract_headers(headers),
+        query_params: extract_query_params(uri),
+        body: incoming.body.clone(),
+    };
+
+    let recorded_response = RecordedResponse {
+        status: resp_status,
+        headers: resp_headers.clone(),
+        body: Some(resp_body.clone()),
+    };
+
+    let interaction = RecordedInteraction {
+        request: recorded_request.clone(),
+        response: recorded_response.clone(),
+        recorded_at: chrono::Utc::now(),
+    };
+
+    // Process interaction into a stub
+    let mut processor = state.recording_processor.write().await;
+    if let Some(stub) = processor.process(&interaction) {
+        // Store the generated stub
+        let _ = state.storage.stubs.insert(&stub).await;
+        let mut router = state.router.write().await;
+        if let Ok(all_stubs) = state.storage.stubs.get_all().await {
+            router.rebuild(&all_stubs);
+        }
+    }
+    drop(processor);
+
+    // Update recording state counter
+    {
+        let mut rec = state.recording_state.write().await;
+        rec.interactions_captured += 1;
+    }
+
+    // Record serve event for the journal
+    let event = ServeEvent::unmatched(
+        recorded_request,
+        MatchResult::no_match("Proxied to recording target"),
+    );
+    let _ = state.storage.journal.add(&event).await;
+
+    // Build response to return to client
+    let status = StatusCode::from_u16(resp_status).unwrap_or(StatusCode::OK);
+    let mut response_builder = axum::http::Response::builder().status(status);
+    for (name, value) in &resp_headers {
+        // Skip transfer-encoding since we're rebuilding the response
+        if name.to_lowercase() != "transfer-encoding" {
+            response_builder = response_builder.header(name, value);
+        }
+    }
+
+    Some(
+        response_builder
+            .body(Body::from(resp_body))
+            .unwrap_or_else(|_| {
+                axum::http::Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .body(Body::from("Proxy error"))
+                    .unwrap()
+            }),
+    )
+}
+
+fn extract_headers(headers: &HeaderMap) -> HashMap<String, String> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_lowercase(),
+                v.to_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
+}
+
+fn extract_query_params(uri: &Uri) -> HashMap<String, String> {
+    uri.query()
+        .map(|q| {
+            q.split('&')
+                .filter_map(|pair| {
+                    let mut parts = pair.splitn(2, '=');
+                    Some((parts.next()?.to_string(), parts.next()?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_cookies(headers: &HeaderMap) -> HashMap<String, String> {
+    headers
+        .get_all("cookie")
+        .iter()
+        .flat_map(|v| v.to_str().unwrap_or("").split("; "))
+        .filter_map(|cookie| {
+            let mut parts = cookie.splitn(2, '=');
+            Some((parts.next()?.to_string(), parts.next()?.to_string()))
+        })
+        .collect()
+}
+
+async fn apply_delay(delay: &mockpilot_core::stub::DelaySpec) {
+    use mockpilot_core::stub::DelaySpec;
+    let ms = match delay {
+        DelaySpec::Fixed { milliseconds } => *milliseconds,
+        DelaySpec::Uniform { lower, upper } => {
+            use rand::Rng;
+            let mut rng = rand::rng();
+            rng.random_range(*lower..=*upper)
+        }
+        _ => 0,
+    };
+    if ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use mockpilot_core::matching::{HttpMethod, RequestPattern, StubRouter, UrlPattern};
+
+    use mockpilot_core::recording::{RecordingProcessor, RecordingState};
+    use mockpilot_core::stub::{ResponseBody, ResponseDefinition, StubMapping};
+    use mockpilot_core::template::TemplateEngine;
+    use mockpilot_storage::memory::create_memory_storage;
+
+    fn make_request_pattern(method: Option<HttpMethod>, url: UrlPattern) -> RequestPattern {
+        RequestPattern {
+            method,
+            url,
+            headers: HashMap::new(),
+            query_params: HashMap::new(),
+            cookies: HashMap::new(),
+            body_patterns: vec![],
+            path_params: HashMap::new(),
+        }
+    }
+
+    async fn make_state() -> Arc<AppState> {
+        Arc::new(AppState {
+            storage: Arc::new(create_memory_storage()),
+            router: Arc::new(RwLock::new(StubRouter::new())),
+            template_engine: Arc::new(TemplateEngine::new()),
+            recording_state: Arc::new(RwLock::new(RecordingState {
+                active: false,
+                target_url: String::new(),
+                started_at: None,
+                interactions_captured: 0,
+                url_filters: vec![],
+            })),
+            recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
+            http_client: reqwest::Client::new(),
+        })
+    }
+
+    // ── Utility function tests ──
+
+    #[test]
+    fn test_extract_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("Content-Type", HeaderValue::from_static("application/json"));
+        headers.insert("Accept", HeaderValue::from_static("text/html"));
+
+        let extracted = extract_headers(&headers);
+        assert_eq!(extracted.get("content-type").unwrap(), "application/json");
+        assert_eq!(extracted.get("accept").unwrap(), "text/html");
+    }
+
+    #[test]
+    fn test_extract_query_params() {
+        let uri: Uri = "/test?foo=bar&baz=qux".parse().unwrap();
+        let params = extract_query_params(&uri);
+        assert_eq!(params.get("foo").unwrap(), "bar");
+        assert_eq!(params.get("baz").unwrap(), "qux");
+    }
+
+    #[test]
+    fn test_extract_cookies() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", HeaderValue::from_static("session=abc; token=xyz"));
+
+        let cookies = extract_cookies(&headers);
+        assert_eq!(cookies.len(), 2);
+        assert_eq!(cookies.get("session").unwrap(), "abc");
+        assert_eq!(cookies.get("token").unwrap(), "xyz");
+    }
+
+    // ── Handler tests ──
+
+    #[tokio::test]
+    async fn test_no_match_returns_404() {
+        let state = make_state().await;
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/nonexistent".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn insert_stub(state: &Arc<AppState>, stub: &StubMapping) {
+        state.storage.stubs.insert(stub).await.unwrap();
+        state.router.write().await.add_stub(stub);
+    }
+
+    #[tokio::test]
+    async fn test_stub_match_returns_response() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/hello".to_string()),
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Literal("Hello!".to_string())),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/api/hello".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(String::from_utf8(body.to_vec()).unwrap(), "Hello!");
+    }
+
+    #[tokio::test]
+    async fn test_stub_match_with_json_body() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/data".to_string()),
+        );
+        let json_body = serde_json::json!({"key": "value", "count": 42});
+        let mut headers_map = HashMap::new();
+        headers_map.insert(
+            "Content-Type".to_string(),
+            vec!["application/json".to_string()],
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            headers: headers_map,
+            body: Some(ResponseBody::Json(json_body.clone())),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/api/data".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let ct = response.headers().get("Content-Type").unwrap().to_str().unwrap();
+        assert_eq!(ct, "application/json");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&body).expect("response should be valid JSON");
+        assert_eq!(parsed["key"], "value");
+        assert_eq!(parsed["count"], 42);
+    }
+
+    #[tokio::test]
+    async fn test_stub_match_records_journal() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/journal-test".to_string()),
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Literal("ok".to_string())),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let _response = HttpHandler::handle_request(
+            State(state.clone()),
+            Method::GET,
+            "/api/journal-test".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await;
+
+        let count = state.storage.journal.count().await.unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn test_unmatched_request_records_journal() {
+        let state = make_state().await;
+
+        let _response = HttpHandler::handle_request(
+            State(state.clone()),
+            Method::GET,
+            "/api/does-not-exist".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await;
+
+        let count = state.storage.journal.count().await.unwrap();
+        assert_eq!(count, 1);
+        let events = state.storage.journal.get_recent(1, 0).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(!events[0].was_matched);
+    }
+
+    #[tokio::test]
+    async fn test_graphql_detection() {
+        let state = make_state().await;
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", HeaderValue::from_static("application/json"));
+
+        let body = axum::body::Bytes::from(r#"{"query": "{ users { id } }"}"#);
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::POST,
+            "/graphql".parse::<Uri>().unwrap(),
+            headers,
+            body,
+        )
+        .await
+        .into_response();
+
+        // GraphQL handler returns 200 with application/json even when no stub matches
+        // (it returns a GraphQL-style error, not a 404)
+        assert_ne!(response.status(), StatusCode::NOT_FOUND);
+        let ct = response.headers().get("Content-Type").unwrap().to_str().unwrap();
+        assert_eq!(ct, "application/json");
+    }
+
+    #[tokio::test]
+    async fn test_response_headers() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/with-headers".to_string()),
+        );
+        let mut resp_headers = HashMap::new();
+        resp_headers.insert("X-Custom-Header".to_string(), vec!["custom-value".to_string()]);
+        resp_headers.insert(
+            "X-Another".to_string(),
+            vec!["one".to_string(), "two".to_string()],
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            headers: resp_headers,
+            body: Some(ResponseBody::Literal("headers test".to_string())),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/api/with-headers".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("X-Custom-Header").unwrap().to_str().unwrap(),
+            "custom-value"
+        );
+        // Multi-value header: axum stores them as separate entries
+        let another_values: Vec<&str> = response
+            .headers()
+            .get_all("X-Another")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert!(another_values.contains(&"one"));
+        assert!(another_values.contains(&"two"));
+    }
+
+    #[tokio::test]
+    async fn test_template_response() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/template".to_string()),
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Template(
+                "Hello {{request.method}}".to_string(),
+            )),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/api/template".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body_str = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            body_str.contains("Hello GET"),
+            "Expected body to contain 'Hello GET', got: {}",
+            body_str
+        );
+    }
+
+    // ── Edge-case tests ──
+
+    #[tokio::test]
+    async fn test_large_request_body() {
+        let state = make_state().await;
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Post),
+            UrlPattern::UrlPath("/api/data".to_string()),
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Literal("accepted".to_string())),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        // 1 MB body
+        let large_body = "x".repeat(1_000_000);
+        let response = HttpHandler::handle_request(
+            State(state.clone()),
+            Method::POST,
+            "/api/data".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::from(large_body),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body_bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(String::from_utf8(body_bytes.to_vec()).unwrap(), "accepted");
+
+        // Verify journal recorded the request
+        let count = state.storage.journal.count().await.unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_many_headers() {
+        let mut headers = HeaderMap::new();
+        for i in 0..100 {
+            let name: axum::http::HeaderName =
+                format!("x-header-{}", i).parse().unwrap();
+            let value = HeaderValue::from_str(&format!("value-{}", i)).unwrap();
+            headers.insert(name, value);
+        }
+
+        let extracted = extract_headers(&headers);
+        assert_eq!(extracted.len(), 100);
+        for i in 0..100 {
+            let key = format!("x-header-{}", i);
+            assert_eq!(
+                extracted.get(&key).unwrap(),
+                &format!("value-{}", i),
+                "Header {} mismatch",
+                key
+            );
+        }
+    }
+
+    #[test]
+    fn test_query_params_with_special_chars() {
+        let uri: Uri = "/test?key=hello+world&encoded=%20value".parse().unwrap();
+        let params = extract_query_params(&uri);
+        assert_eq!(params.get("key").unwrap(), "hello+world");
+        assert_eq!(params.get("encoded").unwrap(), "%20value");
+    }
+
+    #[test]
+    fn test_empty_cookie_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", HeaderValue::from_static(""));
+
+        let cookies = extract_cookies(&headers);
+        assert!(cookies.is_empty(), "Expected empty cookies map, got: {:?}", cookies);
+    }
+
+    #[tokio::test]
+    async fn test_multiple_stubs_same_path_priority() {
+        let state = make_state().await;
+
+        // Stub with priority 10 (lower priority)
+        let request_pattern_low = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/data".to_string()),
+        );
+        let response_low = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Literal("low-priority".to_string())),
+            ..Default::default()
+        };
+        let mut stub_low = StubMapping::new(request_pattern_low, response_low);
+        stub_low.priority = 10;
+        insert_stub(&state, &stub_low).await;
+
+        // Stub with priority 1 (higher priority)
+        let request_pattern_high = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/api/data".to_string()),
+        );
+        let response_high = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Literal("high-priority".to_string())),
+            ..Default::default()
+        };
+        let mut stub_high = StubMapping::new(request_pattern_high, response_high);
+        stub_high.priority = 1;
+        insert_stub(&state, &stub_high).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/api/data".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body_bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
+        assert_eq!(body_str, "high-priority", "Priority-1 stub should win over priority-10");
+    }
+}

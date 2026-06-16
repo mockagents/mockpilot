@@ -1,0 +1,28 @@
+[package]
+name = "mockpilot-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Storage traits and SQLite/PostgreSQL backends for MockPilot"
+
+[dependencies]
+mockpilot-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+r2d2 = { workspace = true }
+r2d2_sqlite = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true, optional = true }
+
+[features]
+default = []
+postgres = ["sqlx"]
+
+[dev-dependencies]
+tokio = { workspace = true }

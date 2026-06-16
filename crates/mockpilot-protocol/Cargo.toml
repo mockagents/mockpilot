@@ -1,0 +1,25 @@
+[package]
+name = "mockpilot-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Protocol handlers (HTTP, WebSocket, gRPC, GraphQL, SSE) for MockPilot"
+
+[dependencies]
+mockpilot-core = { workspace = true }
+mockpilot-storage = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+hyper = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+futures-util = { workspace = true }

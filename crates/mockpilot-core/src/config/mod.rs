@@ -1,0 +1,182 @@
+use serde::{Deserialize, Serialize};
+
+/// MockPilot configuration — deliberately kept simple (<20 options).
+/// Contrast with WireMock's 60+ options and 880-line config builder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MockPilotConfig {
+    pub server: ServerConfig,
+    pub tls: TlsConfig,
+    pub storage: StorageConfig,
+    pub journal: JournalConfig,
+    pub recording: RecordingConfig,
+    pub ui: UiConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub port: u16,
+    pub admin_port: u16,
+    pub bind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TlsConfig {
+    pub enabled: bool,
+    pub cert: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    pub backend: StorageBackend,
+    pub path: String,
+    pub postgres_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StorageBackend {
+    Sqlite,
+    Postgres,
+    Memory,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JournalConfig {
+    pub enabled: bool,
+    pub max_entries: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingConfig {
+    pub sensitive_headers: Vec<String>,
+    pub auto_deduplicate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub enabled: bool,
+}
+
+impl Default for MockPilotConfig {
+    fn default() -> Self {
+        Self {
+            server: ServerConfig::default(),
+            tls: TlsConfig::default(),
+            storage: StorageConfig::default(),
+            journal: JournalConfig::default(),
+            recording: RecordingConfig::default(),
+            ui: UiConfig::default(),
+        }
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            port: 8080,
+            admin_port: 8081,
+            bind: "0.0.0.0".to_string(),
+        }
+    }
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cert: None,
+            key: None,
+        }
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            backend: StorageBackend::Sqlite,
+            path: "mockpilot.db".to_string(),
+            postgres_url: None,
+        }
+    }
+}
+
+impl Default for JournalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 10_000,
+        }
+    }
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            sensitive_headers: vec![
+                "Authorization".to_string(),
+                "X-API-Key".to_string(),
+                "Cookie".to_string(),
+            ],
+            auto_deduplicate: true,
+        }
+    }
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_config_values() {
+        let config = MockPilotConfig::default();
+        assert_eq!(config.server.port, 8080);
+        assert_eq!(config.server.admin_port, 8081);
+        assert_eq!(config.server.bind, "0.0.0.0");
+        assert!(config.journal.enabled);
+        assert_eq!(config.journal.max_entries, 10_000);
+        assert!(config.ui.enabled);
+        assert!(!config.tls.enabled);
+    }
+
+    #[test]
+    fn test_storage_config_defaults() {
+        let config = StorageConfig::default();
+        assert_eq!(config.path, "mockpilot.db");
+        assert!(config.postgres_url.is_none());
+        // Verify backend is Sqlite by serializing
+        let json = serde_json::to_string(&config.backend).unwrap();
+        assert_eq!(json, "\"sqlite\"");
+    }
+
+    #[test]
+    fn test_recording_config_defaults() {
+        let config = RecordingConfig::default();
+        assert!(config.auto_deduplicate);
+        assert!(config.sensitive_headers.contains(&"Authorization".to_string()));
+        assert!(config.sensitive_headers.contains(&"X-API-Key".to_string()));
+        assert!(config.sensitive_headers.contains(&"Cookie".to_string()));
+    }
+
+    #[test]
+    fn test_config_json_roundtrip() {
+        let config = MockPilotConfig::default();
+        let json = serde_json::to_string(&config).unwrap();
+        let deserialized: MockPilotConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(deserialized.server.port, config.server.port);
+        assert_eq!(deserialized.server.admin_port, config.server.admin_port);
+    }
+}

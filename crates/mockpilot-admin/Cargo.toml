@@ -1,0 +1,26 @@
+[package]
+name = "mockpilot-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Admin REST API and WebSocket event streaming for MockPilot"
+
+[dependencies]
+mockpilot-core = { workspace = true }
+mockpilot-storage = { workspace = true }
+mockpilot-openapi = { workspace = true }
+mockpilot-plugin = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+axum-extra = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+rust-embed = { workspace = true }
+futures-util = { workspace = true }

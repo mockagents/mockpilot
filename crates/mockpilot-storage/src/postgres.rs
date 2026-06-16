@@ -1,0 +1,634 @@
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use mockpilot_core::contract::Contract;
+use mockpilot_core::journal::ServeEvent;
+use mockpilot_core::scenario::Scenario;
+use mockpilot_core::stub::StubMapping;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::traits::*;
+
+pub type PostgresPool = PgPool;
+
+/// Create PostgreSQL storage with connection pool and run migrations.
+pub async fn create_postgres_storage(database_url: &str) -> Result<crate::Storage, StorageError> {
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(database_url)
+        .await
+        .map_err(|e| StorageError::Database(format!("Failed to connect to PostgreSQL: {}", e)))?;
+
+    run_migrations(&pool).await?;
+
+    Ok(crate::Storage {
+        stubs: Box::new(PostgresStubStore::new(pool.clone())),
+        journal: Box::new(PostgresJournalStore::new(pool.clone())),
+        scenarios: Box::new(PostgresScenarioStore::new(pool.clone())),
+        contracts: Box::new(PostgresContractStore::new(pool)),
+        // Protocol-specific stubs use in-memory storage (same as SQLite backend)
+        sse_stubs: Box::new(crate::memory::InMemorySseStubStore::new()),
+        websocket_stubs: Box::new(crate::memory::InMemoryWebSocketStubStore::new()),
+        graphql_stubs: Box::new(crate::memory::InMemoryGraphqlStubStore::new()),
+        grpc_stubs: Box::new(crate::memory::InMemoryGrpcStubStore::new()),
+    })
+}
+
+async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
+    sqlx::query(
+        "
+        CREATE TABLE IF NOT EXISTS stubs (
+            id UUID PRIMARY KEY,
+            name TEXT,
+            url_path TEXT,
+            method TEXT,
+            priority INTEGER NOT NULL DEFAULT 5,
+            data JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_stubs_url_path ON stubs(url_path);
+        CREATE INDEX IF NOT EXISTS idx_stubs_method ON stubs(method);
+        CREATE INDEX IF NOT EXISTS idx_stubs_priority ON stubs(priority);
+        ",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| StorageError::Database(format!("Stubs migration failed: {}", e)))?;
+
+    sqlx::query(
+        "
+        CREATE TABLE IF NOT EXISTS journal (
+            id UUID PRIMARY KEY,
+            stub_id UUID,
+            url TEXT NOT NULL,
+            method TEXT NOT NULL,
+            timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            duration_ms BIGINT NOT NULL DEFAULT 0,
+            data JSONB NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_journal_timestamp ON journal(timestamp);
+        CREATE INDEX IF NOT EXISTS idx_journal_stub_id ON journal(stub_id);
+        CREATE INDEX IF NOT EXISTS idx_journal_url ON journal(url);
+        ",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| StorageError::Database(format!("Journal migration failed: {}", e)))?;
+
+    sqlx::query(
+        "
+        CREATE TABLE IF NOT EXISTS scenarios (
+            name TEXT PRIMARY KEY,
+            data JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        ",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| StorageError::Database(format!("Scenarios migration failed: {}", e)))?;
+
+    sqlx::query(
+        "
+        CREATE TABLE IF NOT EXISTS contracts (
+            id UUID PRIMARY KEY,
+            name TEXT NOT NULL,
+            data JSONB NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_contracts_name ON contracts(name);
+        ",
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| StorageError::Database(format!("Contracts migration failed: {}", e)))?;
+
+    Ok(())
+}
+
+// === StubStore ===
+
+pub struct PostgresStubStore {
+    pool: PgPool,
+}
+
+impl PostgresStubStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl StubStore for PostgresStubStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<StubMapping>> {
+        let row: Option<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM stubs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        match row {
+            Some((data,)) => {
+                let stub: StubMapping = serde_json::from_value(data)?;
+                Ok(Some(stub))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn get_all(&self) -> StorageResult<Vec<StubMapping>> {
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM stubs ORDER BY priority, created_at",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut stubs = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(stub) = serde_json::from_value::<StubMapping>(data) {
+                stubs.push(stub);
+            }
+        }
+        Ok(stubs)
+    }
+
+    async fn insert(&self, stub: &StubMapping) -> StorageResult<()> {
+        let data = serde_json::to_value(stub)?;
+        let url_path = stub.request.url.static_path().map(|s| s.to_string());
+        let method = stub.request.method.map(|m| m.to_string());
+
+        sqlx::query(
+            "INSERT INTO stubs (id, name, url_path, method, priority, data, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                url_path = EXCLUDED.url_path,
+                method = EXCLUDED.method,
+                priority = EXCLUDED.priority,
+                data = EXCLUDED.data,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(stub.id)
+        .bind(&stub.name)
+        .bind(&url_path)
+        .bind(&method)
+        .bind(stub.priority)
+        .bind(&data)
+        .bind(stub.created_at)
+        .bind(stub.updated_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn update(&self, stub: &StubMapping) -> StorageResult<()> {
+        self.insert(stub).await
+    }
+
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        let result = sqlx::query("DELETE FROM stubs WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn clear(&self) -> StorageResult<()> {
+        sqlx::query("DELETE FROM stubs")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn count(&self) -> StorageResult<u64> {
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM stubs")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(count as u64)
+    }
+
+    async fn insert_batch(&self, stubs: &[StubMapping]) -> StorageResult<()> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        for stub in stubs {
+            let data = serde_json::to_value(stub)?;
+            let url_path = stub.request.url.static_path().map(|s| s.to_string());
+            let method = stub.request.method.map(|m| m.to_string());
+
+            sqlx::query(
+                "INSERT INTO stubs (id, name, url_path, method, priority, data, created_at, updated_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 ON CONFLICT (id) DO UPDATE SET
+                    name = EXCLUDED.name,
+                    url_path = EXCLUDED.url_path,
+                    method = EXCLUDED.method,
+                    priority = EXCLUDED.priority,
+                    data = EXCLUDED.data,
+                    updated_at = EXCLUDED.updated_at",
+            )
+            .bind(stub.id)
+            .bind(&stub.name)
+            .bind(&url_path)
+            .bind(&method)
+            .bind(stub.priority)
+            .bind(&data)
+            .bind(stub.created_at)
+            .bind(stub.updated_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn delete_batch(&self, ids: &[Uuid]) -> StorageResult<u64> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut deleted = 0u64;
+        for id in ids {
+            let result = sqlx::query("DELETE FROM stubs WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+            deleted += result.rows_affected();
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(deleted)
+    }
+}
+
+// === JournalStore ===
+
+pub struct PostgresJournalStore {
+    pool: PgPool,
+}
+
+impl PostgresJournalStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl JournalStore for PostgresJournalStore {
+    async fn add(&self, event: &ServeEvent) -> StorageResult<()> {
+        let data = serde_json::to_value(event)?;
+
+        sqlx::query(
+            "INSERT INTO journal (id, stub_id, url, method, timestamp, duration_ms, data)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(event.id)
+        .bind(event.stub_id)
+        .bind(&event.request.url)
+        .bind(&event.request.method)
+        .bind(event.timestamp)
+        .bind(event.duration_ms.map(|d| d as i64).unwrap_or(0))
+        .bind(&data)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<ServeEvent>> {
+        let row: Option<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM journal WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        match row {
+            Some((data,)) => {
+                let event: ServeEvent = serde_json::from_value(data)?;
+                Ok(Some(event))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn get_recent(&self, limit: u64, offset: u64) -> StorageResult<Vec<ServeEvent>> {
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM journal ORDER BY timestamp DESC LIMIT $1 OFFSET $2",
+        )
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(event) = serde_json::from_value::<ServeEvent>(data) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
+    async fn count(&self) -> StorageResult<u64> {
+        let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM journal")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(count as u64)
+    }
+
+    async fn clear(&self) -> StorageResult<()> {
+        sqlx::query("DELETE FROM journal")
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn find_by_url(&self, url_pattern: &str) -> StorageResult<Vec<ServeEvent>> {
+        let pattern = format!("%{}%", url_pattern);
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM journal WHERE url LIKE $1 ORDER BY timestamp DESC",
+        )
+        .bind(&pattern)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(event) = serde_json::from_value::<ServeEvent>(data) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
+    async fn find_by_stub_id(&self, stub_id: &Uuid) -> StorageResult<Vec<ServeEvent>> {
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM journal WHERE stub_id = $1 ORDER BY timestamp DESC",
+        )
+        .bind(stub_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(event) = serde_json::from_value::<ServeEvent>(data) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
+    async fn find_by_time_range(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> StorageResult<Vec<ServeEvent>> {
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
+            "SELECT data FROM journal WHERE timestamp >= $1 AND timestamp <= $2 ORDER BY timestamp DESC",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut events = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(event) = serde_json::from_value::<ServeEvent>(data) {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
+    async fn evict_oldest(&self, max_entries: u64) -> StorageResult<u64> {
+        let result = sqlx::query(
+            "DELETE FROM journal WHERE id IN (
+                SELECT id FROM journal ORDER BY timestamp ASC
+                LIMIT GREATEST(0, (SELECT COUNT(*) FROM journal) - $1)
+            )",
+        )
+        .bind(max_entries as i64)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(result.rows_affected())
+    }
+}
+
+// === ScenarioStore ===
+
+pub struct PostgresScenarioStore {
+    pool: PgPool,
+}
+
+impl PostgresScenarioStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ScenarioStore for PostgresScenarioStore {
+    async fn get(&self, name: &str) -> StorageResult<Option<Scenario>> {
+        let row: Option<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM scenarios WHERE name = $1")
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        match row {
+            Some((data,)) => {
+                let scenario: Scenario = serde_json::from_value(data)?;
+                Ok(Some(scenario))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn get_all(&self) -> StorageResult<Vec<Scenario>> {
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM scenarios")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut scenarios = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(scenario) = serde_json::from_value::<Scenario>(data) {
+                scenarios.push(scenario);
+            }
+        }
+        Ok(scenarios)
+    }
+
+    async fn set_state(&self, name: &str, state: &str) -> StorageResult<()> {
+        // Read current scenario, update in-memory, write back
+        if let Some(mut scenario) = self.get(name).await? {
+            scenario.transition_to(state);
+            let data = serde_json::to_value(&scenario)?;
+
+            sqlx::query(
+                "UPDATE scenarios SET data = $1, updated_at = NOW() WHERE name = $2",
+            )
+            .bind(&data)
+            .bind(name)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn reset(&self, name: &str) -> StorageResult<()> {
+        self.set_state(name, Scenario::STARTED).await
+    }
+
+    async fn reset_all(&self) -> StorageResult<()> {
+        // Get all scenarios, reset each one
+        let scenarios = self.get_all().await?;
+        for mut scenario in scenarios {
+            scenario.reset();
+            let data = serde_json::to_value(&scenario)?;
+            sqlx::query(
+                "UPDATE scenarios SET data = $1, updated_at = NOW() WHERE name = $2",
+            )
+            .bind(&data)
+            .bind(&scenario.name)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn create_or_update(&self, scenario: &Scenario) -> StorageResult<()> {
+        let data = serde_json::to_value(scenario)?;
+
+        sqlx::query(
+            "INSERT INTO scenarios (name, data, updated_at)
+             VALUES ($1, $2, NOW())
+             ON CONFLICT (name) DO UPDATE SET
+                data = EXCLUDED.data,
+                updated_at = NOW()",
+        )
+        .bind(&scenario.name)
+        .bind(&data)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+}
+
+// === ContractStore ===
+
+pub struct PostgresContractStore {
+    pool: PgPool,
+}
+
+impl PostgresContractStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl ContractStore for PostgresContractStore {
+    async fn get(&self, id: &Uuid) -> StorageResult<Option<Contract>> {
+        let row: Option<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM contracts WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        match row {
+            Some((data,)) => {
+                let contract: Contract = serde_json::from_value(data)?;
+                Ok(Some(contract))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn get_all(&self) -> StorageResult<Vec<Contract>> {
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM contracts ORDER BY created_at DESC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        let mut contracts = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            if let Ok(contract) = serde_json::from_value::<Contract>(data) {
+                contracts.push(contract);
+            }
+        }
+        Ok(contracts)
+    }
+
+    async fn insert(&self, contract: &Contract) -> StorageResult<()> {
+        let data = serde_json::to_value(contract)?;
+
+        sqlx::query(
+            "INSERT INTO contracts (id, name, data, created_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id) DO UPDATE SET
+                name = EXCLUDED.name,
+                data = EXCLUDED.data",
+        )
+        .bind(contract.id)
+        .bind(&contract.name)
+        .bind(&data)
+        .bind(contract.created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(())
+    }
+
+    async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
+        let result = sqlx::query("DELETE FROM contracts WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+
+        Ok(result.rows_affected() > 0)
+    }
+}

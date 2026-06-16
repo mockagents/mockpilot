@@ -1,0 +1,251 @@
+use axum::http::{HeaderMap, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
+use futures_util::stream::Stream;
+use mockpilot_core::stub::sse::SseStub;
+use mockpilot_storage::traits::Storage;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Shared state for the SSE handler (stored in the mock server's AppState).
+pub struct SseHandler;
+
+impl SseHandler {
+    /// Check if a request is an SSE request based on Accept header.
+    pub fn is_sse_request(headers: &HeaderMap) -> bool {
+        headers
+            .get("accept")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/event-stream"))
+            .unwrap_or(false)
+    }
+
+    /// Try to handle a request as SSE. Returns None if no matching SSE stub found.
+    pub async fn try_handle(
+        storage: &Arc<Storage>,
+        uri: &Uri,
+        headers: &HeaderMap,
+    ) -> Option<axum::response::Response> {
+        // Only handle SSE requests
+        if !Self::is_sse_request(headers) {
+            return None;
+        }
+
+        let path = uri.path();
+        let stubs = storage.sse_stubs.find_by_url(path).await.ok()?;
+        let stub = stubs.into_iter().next()?;
+
+        tracing::info!(
+            "SSE stub matched: id={}, url={}",
+            stub.id,
+            stub.url_pattern
+        );
+
+        let stream = create_sse_stream(stub);
+        let sse = Sse::new(stream).keep_alive(KeepAlive::default());
+        Some(sse.into_response())
+    }
+}
+
+/// Create an SSE stream from a stub definition.
+fn create_sse_stream(
+    stub: SseStub,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    futures_util::stream::unfold(SseStreamState::new(stub), |mut state| async move {
+        // Check if we have more events to send
+        if state.index >= state.stub.events.len() {
+            if state.stub.repeat {
+                state.index = 0;
+            } else {
+                return None;
+            }
+        }
+
+        let sse_event = &state.stub.events[state.index];
+
+        // Apply delay before sending
+        if sse_event.delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(sse_event.delay_ms)).await;
+        }
+
+        // Build the SSE Event
+        let mut event = Event::default().data(&sse_event.data);
+
+        if let Some(ref event_type) = sse_event.event_type {
+            event = event.event(event_type);
+        }
+
+        if let Some(ref id) = sse_event.id {
+            event = event.id(id);
+        }
+
+        state.index += 1;
+
+        Some((Ok(event), state))
+    })
+}
+
+/// Internal state for the SSE stream unfold.
+struct SseStreamState {
+    stub: SseStub,
+    index: usize,
+}
+
+impl SseStreamState {
+    fn new(stub: SseStub) -> Self {
+        Self { stub, index: 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use mockpilot_core::stub::sse::SseEvent;
+
+    #[test]
+    fn test_is_sse_request() {
+        let mut headers = HeaderMap::new();
+        assert!(!SseHandler::is_sse_request(&headers));
+
+        headers.insert("accept", HeaderValue::from_static("application/json"));
+        assert!(!SseHandler::is_sse_request(&headers));
+
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+        assert!(SseHandler::is_sse_request(&headers));
+
+        // Also works when text/event-stream is part of a larger accept header
+        headers.insert(
+            "accept",
+            HeaderValue::from_static("text/event-stream, application/json"),
+        );
+        assert!(SseHandler::is_sse_request(&headers));
+    }
+
+    #[tokio::test]
+    async fn test_sse_stream_non_repeat() {
+        use futures_util::StreamExt;
+
+        let stub = SseStub {
+            id: uuid::Uuid::new_v4(),
+            name: Some("test".to_string()),
+            url_pattern: "/events".to_string(),
+            events: vec![
+                SseEvent {
+                    event_type: Some("message".to_string()),
+                    data: "hello".to_string(),
+                    id: Some("1".to_string()),
+                    delay_ms: 0,
+                },
+                SseEvent {
+                    event_type: None,
+                    data: "world".to_string(),
+                    id: None,
+                    delay_ms: 0,
+                },
+            ],
+            repeat: false,
+        };
+
+        let stream = create_sse_stream(stub);
+        let events: Vec<_> = stream.collect().await;
+
+        assert_eq!(events.len(), 2);
+        assert!(events[0].is_ok());
+        assert!(events[1].is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_sse_stream_empty_events() {
+        use futures_util::StreamExt;
+
+        let stub = SseStub {
+            id: uuid::Uuid::new_v4(),
+            name: None,
+            url_pattern: "/empty".to_string(),
+            events: vec![],
+            repeat: false,
+        };
+
+        let stream = create_sse_stream(stub);
+        let events: Vec<_> = stream.collect().await;
+
+        assert_eq!(events.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_sse_stream_repeat_mode() {
+        use futures_util::StreamExt;
+
+        let stub = SseStub {
+            id: uuid::Uuid::new_v4(),
+            name: None,
+            url_pattern: "/repeat".to_string(),
+            events: vec![SseEvent {
+                event_type: Some("ping".to_string()),
+                data: "pong".to_string(),
+                id: None,
+                delay_ms: 0,
+            }],
+            repeat: true,
+        };
+
+        let stream = create_sse_stream(stub);
+        // Take only 5 events from the infinite stream
+        let events: Vec<_> = stream.take(5).collect().await;
+
+        assert_eq!(events.len(), 5);
+        for event in &events {
+            assert!(event.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_try_handle_no_accept_header() {
+        let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
+        let uri: Uri = "/events".parse().unwrap();
+        let headers = HeaderMap::new();
+
+        let result = SseHandler::try_handle(&storage, &uri, &headers).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_try_handle_no_matching_stub() {
+        let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
+        let uri: Uri = "/events".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+
+        let result = SseHandler::try_handle(&storage, &uri, &headers).await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_try_handle_with_matching_stub() {
+        let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
+
+        // Insert an SSE stub
+        let stub = SseStub {
+            id: uuid::Uuid::new_v4(),
+            name: Some("test-sse".to_string()),
+            url_pattern: "/api/events".to_string(),
+            events: vec![SseEvent {
+                event_type: Some("message".to_string()),
+                data: "hello".to_string(),
+                id: Some("1".to_string()),
+                delay_ms: 0,
+            }],
+            repeat: false,
+        };
+        storage.sse_stubs.insert(&stub).await.unwrap();
+
+        let uri: Uri = "/api/events".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+
+        let result = SseHandler::try_handle(&storage, &uri, &headers).await;
+        assert!(result.is_some());
+    }
+}

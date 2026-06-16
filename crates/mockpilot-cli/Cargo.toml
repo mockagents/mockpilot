@@ -1,0 +1,32 @@
+[package]
+name = "mockpilot-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MockPilot CLI - start, import, record, validate, export"
+
+[[bin]]
+name = "mockpilot"
+path = "src/main.rs"
+
+[features]
+default = []
+postgres = ["mockpilot-storage/postgres", "mockpilot-server/postgres"]
+
+[dependencies]
+mockpilot-core = { workspace = true }
+mockpilot-storage = { workspace = true }
+mockpilot-server = { workspace = true }
+mockpilot-admin = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

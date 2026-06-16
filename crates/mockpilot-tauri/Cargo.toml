@@ -1,0 +1,22 @@
+[package]
+name = "mockpilot-tauri"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MockPilot desktop application using Tauri 2"
+
+[[bin]]
+name = "mockpilot-desktop"
+path = "src/main.rs"
+
+[dependencies]
+mockpilot-server = { workspace = true }
+mockpilot-core = { workspace = true }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-shell = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+dirs = "6"

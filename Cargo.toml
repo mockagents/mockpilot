@@ -1,0 +1,88 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mockpilot-core",
+    "crates/mockpilot-storage",
+    "crates/mockpilot-protocol",
+    "crates/mockpilot-openapi",
+    "crates/mockpilot-admin",
+    "crates/mockpilot-server",
+    "crates/mockpilot-cli",
+    "crates/mockpilot-plugin",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/mockpilot/mockpilot"
+
+[workspace.dependencies]
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+
+# HTTP
+axum = { version = "0.8", features = ["ws", "macros"] }
+axum-extra = { version = "0.10", features = ["typed-header"] }
+hyper = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+
+# TLS
+rustls = "0.23"
+rcgen = "0.13"
+tokio-rustls = "0.26"
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled"] }
+r2d2 = "0.8"
+r2d2_sqlite = "0.25"
+refinery = { version = "0.8", features = ["rusqlite"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "json", "uuid", "chrono"] }
+
+# CLI
+clap = { version = "4", features = ["derive", "env", "color"] }
+
+# Utilities
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+handlebars = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+thiserror = "2"
+anyhow = "1"
+futures-util = "0.3"
+
+# Matching
+jsonpath-rust = "1"
+
+# OpenAPI
+openapiv3 = "2"
+
+# Fake data
+fake = { version = "3", features = ["derive"] }
+rand = "0.9"
+
+# Internal crates
+mockpilot-openapi = { path = "crates/mockpilot-openapi" }
+mockpilot-core = { path = "crates/mockpilot-core" }
+mockpilot-storage = { path = "crates/mockpilot-storage" }
+mockpilot-protocol = { path = "crates/mockpilot-protocol" }
+mockpilot-admin = { path = "crates/mockpilot-admin" }
+mockpilot-server = { path = "crates/mockpilot-server" }
+mockpilot-cli = { path = "crates/mockpilot-cli" }
+mockpilot-plugin = { path = "crates/mockpilot-plugin" }
+
+# Plugin system
+libloading = "0.8"
+
+# Embedded UI
+rust-embed = "8"

@@ -1,0 +1,27 @@
+.claude
+CLAUDE.md
+local_docs
+
+# Rust build artifacts
+/target
+/target2
+**/target/
+
+# Node
+**/node_modules/
+ui/dist/
+testcontainers/node/dist/
+docs/book/
+
+# Databases
+*.db
+*.db-shm
+*.db-wal
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

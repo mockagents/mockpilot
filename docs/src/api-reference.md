@@ -1,0 +1,447 @@
+# Admin API Reference
+
+The MockPilot admin API runs on a separate port (default 8081). All endpoints accept and return JSON.
+
+## Stubs
+
+### List All Stubs
+
+```
+GET /stubs
+```
+
+Response:
+
+```json
+{
+  "stubs": [
+    {
+      "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+      "name": "Get users",
+      "priority": 5,
+      "request": {
+        "method": "GET",
+        "url": {"type": "UrlPath", "value": "/api/users"}
+      },
+      "response": {
+        "status": 200,
+        "body": {"type": "Json", "value": []}
+      },
+      "persistent": true,
+      "hitCount": 3,
+      "createdAt": "2025-01-15T10:30:00Z",
+      "updatedAt": "2025-01-15T10:30:00Z"
+    }
+  ],
+  "total": 1
+}
+```
+
+### Create a Stub
+
+```
+POST /stubs
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "request": {
+    "method": "GET",
+    "url": {"type": "UrlPath", "value": "/api/users"}
+  },
+  "response": {
+    "status": 200,
+    "headers": {"Content-Type": ["application/json"]},
+    "body": {"type": "Json", "value": [{"id": 1, "name": "Alice"}]}
+  }
+}
+```
+
+Response: `201 Created` with the full stub object (including generated `id`).
+
+### Get a Stub
+
+```
+GET /stubs/{id}
+```
+
+Response: `200 OK` with the stub object, or `404 Not Found`.
+
+### Update a Stub
+
+```
+PUT /stubs/{id}
+Content-Type: application/json
+```
+
+Request body: Full stub object. The `id`, `createdAt`, and `hitCount` fields are preserved from the existing stub.
+
+Response: `200 OK` with the updated stub.
+
+### Delete a Stub
+
+```
+DELETE /stubs/{id}
+```
+
+Response: `204 No Content`, or `404 Not Found`.
+
+### Batch Create Stubs
+
+```
+POST /stubs/batch
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "stubs": [
+    {
+      "request": { "method": "GET", "url": {"type": "UrlPath", "value": "/api/a"} },
+      "response": { "status": 200 }
+    },
+    {
+      "request": { "method": "GET", "url": {"type": "UrlPath", "value": "/api/b"} },
+      "response": { "status": 200 }
+    }
+  ]
+}
+```
+
+Response: `201 Created` with `{"stubs": [...], "total": 2}`.
+
+### Batch Delete Stubs
+
+```
+POST /stubs/batch/delete
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "ids": [
+    "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+    "b2c3d4e5-f6a7-8901-bcde-f12345678901"
+  ]
+}
+```
+
+Response: `200 OK` with `{"deleted": 2}`.
+
+## Request Journal
+
+### Get Journal Entries
+
+```
+GET /journal
+```
+
+Returns all recorded request/response pairs.
+
+### Clear the Journal
+
+```
+DELETE /journal
+```
+
+Response: `204 No Content`.
+
+### Count Journal Entries
+
+```
+GET /journal/count
+```
+
+Response:
+
+```json
+{"count": 42}
+```
+
+### Get a Journal Entry
+
+```
+GET /journal/{id}
+```
+
+Response: `200 OK` with the journal event, or `404 Not Found`.
+
+### Get Near-Misses
+
+```
+GET /near-misses
+```
+
+Returns unmatched requests with the closest matching stubs and distance scores.
+
+## Scenarios
+
+### List All Scenarios
+
+```
+GET /scenarios
+```
+
+Response: Array of scenario objects with current state.
+
+### Reset All Scenarios
+
+```
+POST /scenarios/reset
+```
+
+Resets all scenarios to the "Started" state. Response: `200 OK`.
+
+### Reset a Specific Scenario
+
+```
+POST /scenarios/{name}/reset
+```
+
+Response: `200 OK`, or `404 Not Found`.
+
+## Recording
+
+### Start Recording
+
+```
+POST /recording/start
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "targetUrl": "https://api.example.com"
+}
+```
+
+Response: `200 OK` with recording state.
+
+### Stop Recording
+
+```
+POST /recording/stop
+```
+
+Response: `200 OK` with final recording state.
+
+### Get Recording Status
+
+```
+GET /recording/status
+```
+
+Response:
+
+```json
+{
+  "active": true,
+  "targetUrl": "https://api.example.com",
+  "startedAt": "2025-01-15T10:30:00Z",
+  "interactionsCaptured": 15,
+  "urlFilters": []
+}
+```
+
+## Contracts
+
+### Create a Contract
+
+```
+POST /contracts
+Content-Type: application/json
+```
+
+Request body: Contract object with name and interactions.
+
+Response: `201 Created` with the contract including generated `id`.
+
+### List Contracts
+
+```
+GET /contracts
+```
+
+Response: Array of contract objects.
+
+### Get a Contract
+
+```
+GET /contracts/{id}
+```
+
+Response: `200 OK` with the contract, or `404 Not Found`.
+
+### Validate a Contract
+
+```
+POST /contracts/{id}/validate
+```
+
+Response: `200 OK` with a drift report:
+
+```json
+{
+  "contractId": "...",
+  "status": "noDrift",
+  "drifts": [],
+  "checkedAt": "2025-01-15T11:00:00Z"
+}
+```
+
+### Delete a Contract
+
+```
+DELETE /contracts/{id}
+```
+
+Response: `204 No Content`.
+
+## SSE Stubs
+
+### List SSE Stubs
+
+```
+GET /sse/stubs
+```
+
+### Create SSE Stub
+
+```
+POST /sse/stubs
+Content-Type: application/json
+```
+
+### Get SSE Stub
+
+```
+GET /sse/stubs/{id}
+```
+
+### Delete SSE Stub
+
+```
+DELETE /sse/stubs/{id}
+```
+
+## WebSocket Stubs
+
+### List WebSocket Stubs
+
+```
+GET /websocket/stubs
+```
+
+### Create WebSocket Stub
+
+```
+POST /websocket/stubs
+Content-Type: application/json
+```
+
+### Delete WebSocket Stub
+
+```
+DELETE /websocket/stubs/{id}
+```
+
+## GraphQL Stubs
+
+### List GraphQL Stubs
+
+```
+GET /graphql/stubs
+```
+
+### Create GraphQL Stub
+
+```
+POST /graphql/stubs
+Content-Type: application/json
+```
+
+### Delete GraphQL Stub
+
+```
+DELETE /graphql/stubs/{id}
+```
+
+## OpenAPI Import
+
+### Import OpenAPI Spec
+
+```
+POST /openapi/import
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "spec": "... OpenAPI JSON or YAML string ..."
+}
+```
+
+Response: `200 OK` with generated stubs.
+
+## System
+
+### Health Check
+
+```
+GET /health
+```
+
+Response:
+
+```json
+{"status": "ok"}
+```
+
+### Server Version
+
+```
+GET /version
+```
+
+Response:
+
+```json
+{"version": "0.1.0"}
+```
+
+### Reset All State
+
+```
+POST /reset
+```
+
+Deletes all stubs, clears the journal, and resets all scenarios.
+
+Response: `200 OK`.
+
+## WebSocket Event Bus
+
+### Connect to Event Stream
+
+```
+GET /ws
+```
+
+Upgrade to WebSocket connection. Receives real-time events as JSON:
+
+```json
+{"type": "stub_created", "data": {"id": "...", "name": "..."}}
+{"type": "stub_updated", "data": {"id": "..."}}
+{"type": "stub_deleted", "data": {"id": "..."}}
+```

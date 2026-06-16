@@ -1,0 +1,15 @@
+[package]
+name = "mockpilot-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified plugin system for MockPilot"
+
+[dependencies]
+mockpilot-core = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+libloading = { workspace = true }
+toml = "0.8"

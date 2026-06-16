@@ -1,0 +1,33 @@
+{
+  "name": "mockpilot-testcontainers",
+  "version": "0.1.0",
+  "description": "Testcontainers module for MockPilot API mock server",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist/**/*"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "testcontainers",
+    "mockpilot",
+    "mock",
+    "api",
+    "testing",
+    "docker"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "testcontainers": "^10.16.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

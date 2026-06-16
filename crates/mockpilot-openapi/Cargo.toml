@@ -1,0 +1,19 @@
+[package]
+name = "mockpilot-openapi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OpenAPI import and stub auto-generation for MockPilot"
+
+[dependencies]
+mockpilot-core = { workspace = true }
+openapiv3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+fake = { workspace = true }
+rand = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
