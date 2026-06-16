@@ -1,8 +1,33 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::MatchResult;
+
+/// Process-wide cache of compiled regexes, keyed by pattern string.
+///
+/// `Regex::new` is expensive (parse + automaton construction). Without this,
+/// every request recompiled every `Matches`/`NotMatches` pattern on every
+/// candidate stub. Stub patterns are a bounded set, so the cache stays small.
+fn regex_cache() -> &'static Mutex<HashMap<String, Arc<Regex>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Regex>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Compile `pattern`, returning a cached `Arc<Regex>` so each distinct pattern
+/// is compiled at most once for the lifetime of the process.
+fn cached_regex(pattern: &str) -> Result<Arc<Regex>, regex::Error> {
+    if let Some(re) = regex_cache().lock().unwrap().get(pattern) {
+        return Ok(re.clone());
+    }
+    let re = Arc::new(Regex::new(pattern)?);
+    regex_cache()
+        .lock()
+        .unwrap()
+        .insert(pattern.to_string(), re.clone());
+    Ok(re)
+}
 
 /// Unified pattern matching — replaces WireMock's 30+ separate pattern classes
 /// with a single enum. Each variant handles its own matching logic.
@@ -130,7 +155,7 @@ impl StringPattern {
                 }
             }
 
-            StringPattern::Matches(pattern) => match Regex::new(pattern) {
+            StringPattern::Matches(pattern) => match cached_regex(pattern) {
                 Ok(re) => {
                     if re.is_match(value) {
                         MatchResult::exact()
@@ -144,7 +169,7 @@ impl StringPattern {
                 Err(e) => MatchResult::no_match(format!("Invalid regex '{}': {}", pattern, e)),
             },
 
-            StringPattern::NotMatches(pattern) => match Regex::new(pattern) {
+            StringPattern::NotMatches(pattern) => match cached_regex(pattern) {
                 Ok(re) => {
                     if !re.is_match(value) {
                         MatchResult::exact()

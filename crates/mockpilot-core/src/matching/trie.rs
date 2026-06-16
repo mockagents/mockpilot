@@ -111,6 +111,28 @@ impl PathTrie {
             false
         }
     }
+
+    /// Remove a stub by id without knowing its path. Walks the whole trie and
+    /// prunes now-empty nodes. O(n) over trie nodes, used only on delete.
+    fn remove_by_id(&mut self, stub_id: &StubId) -> bool {
+        let before = self.stub_refs.len();
+        self.stub_refs.retain(|s| s.id != *stub_id);
+        let mut removed = self.stub_refs.len() < before;
+
+        let mut empty_keys = Vec::new();
+        for (key, child) in self.children.iter_mut() {
+            if child.remove_by_id(stub_id) {
+                removed = true;
+            }
+            if child.stub_refs.is_empty() && child.children.is_empty() {
+                empty_keys.push(key.clone());
+            }
+        }
+        for key in empty_keys {
+            self.children.remove(&key);
+        }
+        removed
+    }
 }
 
 impl StubRouter {
@@ -166,6 +188,19 @@ impl StubRouter {
             self.trie.remove(path, &stub.id);
         } else {
             self.dynamic_stubs.retain(|(id, _)| *id != stub.id);
+        }
+    }
+
+    /// Remove a stub from the router by id alone (path not required).
+    ///
+    /// Useful when removing must happen *after* a successful storage delete and
+    /// the original stub mapping is no longer at hand. Removes from the trie,
+    /// the dynamic list, and every method-index bucket.
+    pub fn remove_stub_by_id(&mut self, id: &StubId) {
+        self.trie.remove_by_id(id);
+        self.dynamic_stubs.retain(|(sid, _)| sid != id);
+        for set in self.method_index.values_mut() {
+            set.remove(id);
         }
     }
 
@@ -353,6 +388,26 @@ mod tests {
         assert_eq!(router.stub_count(), 1);
 
         router.remove_stub(&stub);
+        assert_eq!(router.stub_count(), 0);
+    }
+
+    #[test]
+    fn remove_stub_by_id_works() {
+        let mut router = StubRouter::new();
+        let stub = make_stub(HttpMethod::Get, "/api/users", 5);
+        let id = stub.id;
+        router.add_stub(&stub);
+        assert_eq!(router.stub_count(), 1);
+
+        router.remove_stub_by_id(&id);
+        assert_eq!(router.stub_count(), 0);
+
+        // No longer a candidate, and the method index is cleaned up.
+        let candidates = router.find_candidates(&make_request("GET", "/api/users"));
+        assert!(candidates.is_empty());
+
+        // Removing an unknown id is a no-op.
+        router.remove_stub_by_id(&Uuid::new_v4());
         assert_eq!(router.stub_count(), 0);
     }
 
