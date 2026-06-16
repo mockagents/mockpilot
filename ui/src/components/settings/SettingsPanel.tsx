@@ -75,8 +75,8 @@ export default function SettingsPanel() {
           and contract testing built-in. Built with Rust and React.
         </p>
         <div className="mt-3 flex gap-4 text-xs text-blue-600">
-          <a href="https://github.com/mockpilot/mockpilot" target="_blank" rel="noopener">GitHub</a>
-          <a href="https://mockpilot.dev/docs" target="_blank" rel="noopener">Documentation</a>
+          <a href="https://github.com/mockpilot/mockpilot" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://mockpilot.dev/docs" target="_blank" rel="noopener noreferrer">Documentation</a>
         </div>
       </Section>
     </div>

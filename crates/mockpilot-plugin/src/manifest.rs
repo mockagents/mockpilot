@@ -106,7 +106,7 @@ plugin_type = "response_transformer"
         assert_eq!(deserialized.name, manifest.name);
         assert_eq!(deserialized.version, manifest.version);
         assert_eq!(deserialized.plugin_type, manifest.plugin_type);
-        assert_eq!(deserialized.permissions.filesystem, true);
-        assert_eq!(deserialized.permissions.network, false);
+        assert!(deserialized.permissions.filesystem);
+        assert!(!deserialized.permissions.network);
     }
 }

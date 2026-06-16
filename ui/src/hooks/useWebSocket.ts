@@ -17,7 +17,7 @@ export interface UseWebSocketOptions {
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
   const {
-    url = `ws://${window.location.hostname}:8081/ws`,
+    url = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:8081/ws`,
     onMessage,
     eventFilter,
     enabled = true,

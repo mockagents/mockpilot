@@ -91,6 +91,16 @@ pub async fn start_recording(
     *recording = new_state.clone();
     drop(recording);
 
+    // Apply caller-supplied redaction headers for this session so they don't
+    // get written verbatim into recorded stubs.
+    {
+        let mut processor = state.recording_processor.write().await;
+        processor.clear_session_sensitive_headers();
+        for header in &req.sensitive_headers {
+            processor.add_sensitive_header(header);
+        }
+    }
+
     // Publish event
     let event = serde_json::json!({
         "type": "recording_started",
@@ -112,6 +122,14 @@ pub async fn stop_recording(
     let interactions_captured = recording.interactions_captured;
     *recording = RecordingState::stopped();
     drop(recording);
+
+    // Drop caller-supplied session redaction headers so they don't leak into a
+    // later recording session that didn't request them.
+    state
+        .recording_processor
+        .write()
+        .await
+        .clear_session_sensitive_headers();
 
     // Publish event
     let event = serde_json::json!({

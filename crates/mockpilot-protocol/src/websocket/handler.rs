@@ -212,7 +212,7 @@ mod tests {
     #[tokio::test]
     async fn test_try_handle_no_matching_stub() {
         let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
-        let uri: Uri = "/ws/chat".parse().unwrap();
+        let _uri: Uri = "/ws/chat".parse().unwrap();
 
         // We can't easily create a WebSocketUpgrade in tests, so we test
         // the stub lookup path by checking find_by_url directly
