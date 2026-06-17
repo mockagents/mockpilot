@@ -89,12 +89,26 @@ pub async fn start_server_with_config(
     let mock_bind = config.server.bind.clone();
     let admin_bind = config.server.admin_bind.clone();
 
+    // HTTP client for the recording proxy, with timeouts so an unreachable or
+    // hanging target can't block proxied requests (and the locks they hold)
+    // indefinitely.
+    let http_client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(
+            config.recording.proxy_connect_timeout_secs,
+        ))
+        .timeout(std::time::Duration::from_secs(
+            config.recording.proxy_timeout_secs,
+        ))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     // Start mock server and admin server concurrently
     let mock_handle = start_mock_server(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
         recording_processor.clone(),
+        http_client,
         mock_bind.clone(),
         mock_port,
     );
@@ -119,6 +133,7 @@ async fn start_mock_server(
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
+    http_client: reqwest::Client,
     bind: String,
     port: u16,
 ) -> Result<()> {
@@ -129,7 +144,7 @@ async fn start_mock_server(
         template_engine,
         recording_state,
         recording_processor,
-        http_client: reqwest::Client::new(),
+        http_client,
     });
 
     let app = Router::new()
