@@ -64,6 +64,11 @@ pub struct JournalConfig {
 pub struct RecordingConfig {
     pub sensitive_headers: Vec<String>,
     pub auto_deduplicate: bool,
+    /// Connect timeout (seconds) for the recording proxy HTTP client.
+    pub proxy_connect_timeout_secs: u64,
+    /// Overall request timeout (seconds) for the recording proxy HTTP client.
+    /// Prevents a slow/black-hole target from hanging proxied requests forever.
+    pub proxy_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +116,8 @@ impl Default for RecordingConfig {
                 "Cookie".to_string(),
             ],
             auto_deduplicate: true,
+            proxy_connect_timeout_secs: 5,
+            proxy_timeout_secs: 30,
         }
     }
 }

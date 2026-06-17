@@ -106,13 +106,27 @@ fn run_migrations(conn: &rusqlite::Connection) -> Result<(), StorageError> {
         );
         CREATE INDEX IF NOT EXISTS idx_contracts_name ON contracts(name);
 
-        CREATE TABLE IF NOT EXISTS sse_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS websocket_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sse_stubs (id TEXT PRIMARY KEY, url_path TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS websocket_stubs (id TEXT PRIMARY KEY, url_path TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS graphql_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS grpc_stubs (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS grpc_stubs (id TEXT PRIMARY KEY, service TEXT, method TEXT, data TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_sse_stubs_url ON sse_stubs(url_path);
+        CREATE INDEX IF NOT EXISTS idx_websocket_stubs_url ON websocket_stubs(url_path);
+        CREATE INDEX IF NOT EXISTS idx_grpc_stubs_svc_method ON grpc_stubs(service, method);
         ",
     )
     .map_err(|e| StorageError::Database(format!("Migration failed: {}", e)))?;
+
+    // Best-effort column additions for databases created before the indexed
+    // columns existed. Duplicate-column errors are expected and ignored.
+    for stmt in [
+        "ALTER TABLE sse_stubs ADD COLUMN url_path TEXT",
+        "ALTER TABLE websocket_stubs ADD COLUMN url_path TEXT",
+        "ALTER TABLE grpc_stubs ADD COLUMN service TEXT",
+        "ALTER TABLE grpc_stubs ADD COLUMN method TEXT",
+    ] {
+        let _ = conn.execute(stmt, []);
+    }
 
     Ok(())
 }
@@ -1035,6 +1049,95 @@ async fn json_clear(pool: &SqlitePool, table: &'static str) -> StorageResult<()>
     .map_err(|e| StorageError::Database(e.to_string()))?
 }
 
+/// Insert a JSON-blob stub plus extra indexed text columns so lookups can use
+/// an index instead of a full-table scan. Column order is `id, <extra…>, data,
+/// created_at`. `table`/`extra_cols` are always literals (no injection vector).
+async fn json_insert_with_cols<T: serde::Serialize>(
+    pool: &SqlitePool,
+    table: &'static str,
+    extra_cols: &'static [&'static str],
+    extra_vals: Vec<String>,
+    id: Uuid,
+    value: &T,
+) -> StorageResult<()> {
+    let pool = pool.clone();
+    let json = serde_json::to_string(value)?;
+    let id = id.to_string();
+    let now = Utc::now().to_rfc3339();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let mut cols = vec!["id"];
+        cols.extend_from_slice(extra_cols);
+        cols.push("data");
+        cols.push("created_at");
+        let placeholders: Vec<String> = (1..=cols.len()).map(|i| format!("?{}", i)).collect();
+        let sql = format!(
+            "INSERT OR REPLACE INTO {} ({}) VALUES ({})",
+            table,
+            cols.join(", "),
+            placeholders.join(", ")
+        );
+        let mut binds: Vec<String> = vec![id];
+        binds.extend(extra_vals);
+        binds.push(json);
+        binds.push(now);
+        conn.execute(&sql, rusqlite::params_from_iter(binds.iter()))
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+/// Run a `SELECT data FROM …` query with bound string params and deserialize.
+async fn json_query<T: serde::de::DeserializeOwned + Send + 'static>(
+    pool: &SqlitePool,
+    sql: String,
+    binds: Vec<String>,
+) -> StorageResult<Vec<T>> {
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = pool
+            .get()
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| StorageError::Database(e.to_string()))?;
+        let items: Vec<T> = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |row| {
+                let json: String = row.get(0)?;
+                Ok(json)
+            })
+            .map_err(|e| StorageError::Database(e.to_string()))?
+            .filter_map(|r| r.ok())
+            .filter_map(|json| serde_json::from_str(&json).ok())
+            .collect();
+        Ok(items)
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
+}
+
+/// All path prefixes of `path` that a WebSocket stub could match: the path
+/// itself and every ancestor segment (mirrors `WebSocketStub::matches_url`,
+/// which matches an exact path or a parent prefix). Used to turn the prefix
+/// match into an indexable `IN (…)` lookup.
+fn ancestor_paths(path: &str) -> Vec<String> {
+    let mut out = vec![path.to_string()];
+    let mut cur = path;
+    while let Some(idx) = cur.rfind('/') {
+        let parent = &cur[..idx];
+        if parent.is_empty() {
+            break;
+        }
+        out.push(parent.to_string());
+        cur = parent;
+    }
+    out
+}
+
 // === SseStubStore ===
 
 pub struct SqliteSseStubStore {
@@ -1056,14 +1159,27 @@ impl SseStubStore for SqliteSseStubStore {
         json_get_all(&self.pool, "sse_stubs").await
     }
     async fn insert(&self, stub: &SseStub) -> StorageResult<()> {
-        json_insert(&self.pool, "sse_stubs", stub.id, stub).await
+        json_insert_with_cols(
+            &self.pool,
+            "sse_stubs",
+            &["url_path"],
+            vec![stub.url_pattern.clone()],
+            stub.id,
+            stub,
+        )
+        .await
     }
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
         json_delete(&self.pool, "sse_stubs", id).await
     }
     async fn find_by_url(&self, url: &str) -> StorageResult<Vec<SseStub>> {
-        let all = self.get_all().await?;
-        Ok(all.into_iter().filter(|s| s.matches_url(url)).collect())
+        // SSE matches an exact path — indexed equality lookup.
+        json_query(
+            &self.pool,
+            "SELECT data FROM sse_stubs WHERE url_path = ?1".to_string(),
+            vec![url.to_string()],
+        )
+        .await
     }
     async fn clear(&self) -> StorageResult<()> {
         json_clear(&self.pool, "sse_stubs").await
@@ -1091,14 +1207,32 @@ impl WebSocketStubStore for SqliteWebSocketStubStore {
         json_get_all(&self.pool, "websocket_stubs").await
     }
     async fn insert(&self, stub: &WebSocketStub) -> StorageResult<()> {
-        json_insert(&self.pool, "websocket_stubs", stub.id, stub).await
+        json_insert_with_cols(
+            &self.pool,
+            "websocket_stubs",
+            &["url_path"],
+            vec![stub.url_pattern.clone()],
+            stub.id,
+            stub,
+        )
+        .await
     }
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
         json_delete(&self.pool, "websocket_stubs", id).await
     }
     async fn find_by_url(&self, url: &str) -> StorageResult<Vec<WebSocketStub>> {
-        let all = self.get_all().await?;
-        Ok(all.into_iter().filter(|s| s.matches_url(url)).collect())
+        // WebSocket matches an exact path or a parent prefix — query the path
+        // plus its ancestors via an indexed IN(...) lookup. Re-apply matches_url
+        // defensively (all returned rows already match by construction).
+        let ancestors = ancestor_paths(url);
+        let placeholders: Vec<String> =
+            (1..=ancestors.len()).map(|i| format!("?{}", i)).collect();
+        let sql = format!(
+            "SELECT data FROM websocket_stubs WHERE url_path IN ({})",
+            placeholders.join(", ")
+        );
+        let stubs: Vec<WebSocketStub> = json_query(&self.pool, sql, ancestors).await?;
+        Ok(stubs.into_iter().filter(|s| s.matches_url(url)).collect())
     }
     async fn clear(&self) -> StorageResult<()> {
         json_clear(&self.pool, "websocket_stubs").await
@@ -1157,7 +1291,15 @@ impl GrpcStubStore for SqliteGrpcStubStore {
         json_get_all(&self.pool, "grpc_stubs").await
     }
     async fn insert(&self, stub: &GrpcStub) -> StorageResult<()> {
-        json_insert(&self.pool, "grpc_stubs", stub.id, stub).await
+        json_insert_with_cols(
+            &self.pool,
+            "grpc_stubs",
+            &["service", "method"],
+            vec![stub.service.clone(), stub.method.clone()],
+            stub.id,
+            stub,
+        )
+        .await
     }
     async fn delete(&self, id: &Uuid) -> StorageResult<bool> {
         json_delete(&self.pool, "grpc_stubs", id).await
@@ -1167,11 +1309,13 @@ impl GrpcStubStore for SqliteGrpcStubStore {
         service: &str,
         method: &str,
     ) -> StorageResult<Vec<GrpcStub>> {
-        let all = self.get_all().await?;
-        Ok(all
-            .into_iter()
-            .filter(|s| s.service == service && s.method == method)
-            .collect())
+        // Exact (service, method) — indexed equality lookup.
+        json_query(
+            &self.pool,
+            "SELECT data FROM grpc_stubs WHERE service = ?1 AND method = ?2".to_string(),
+            vec![service.to_string(), method.to_string()],
+        )
+        .await
     }
     async fn clear(&self) -> StorageResult<()> {
         json_clear(&self.pool, "grpc_stubs").await
@@ -1531,6 +1675,37 @@ mod tests {
         let deleted = storage.sse_stubs.delete(&id).await.unwrap();
         assert!(deleted);
         assert!(storage.sse_stubs.get_all().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_websocket_stub_find_by_url_indexed() {
+        use mockpilot_core::stub::websocket::WebSocketStub;
+        let db_path = temp_db();
+        let storage = create_sqlite_storage(&db_path).unwrap();
+        let stub = WebSocketStub::new("/ws/chat".to_string());
+        storage.websocket_stubs.insert(&stub).await.unwrap();
+
+        // Exact match and parent-prefix match both resolve via the indexed query.
+        assert_eq!(
+            storage.websocket_stubs.find_by_url("/ws/chat").await.unwrap().len(),
+            1
+        );
+        assert_eq!(
+            storage
+                .websocket_stubs
+                .find_by_url("/ws/chat/room1")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        // Non-matching path returns nothing.
+        assert!(storage
+            .websocket_stubs
+            .find_by_url("/ws/other")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

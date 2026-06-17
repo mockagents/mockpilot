@@ -425,13 +425,19 @@ async fn proxy_to_target(
         }
     };
 
-    // Capture response
+    // Capture response. Join multi-value headers (Set-Cookie, Link, Vary, ...)
+    // with ", " instead of collecting straight into a map, which would keep only
+    // the last value (mirrors the request-side fix in MP-029).
     let resp_status = response.status().as_u16();
-    let resp_headers: HashMap<String, String> = response
-        .headers()
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
-        .collect();
+    let resp_headers: HashMap<String, String> = {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for (k, v) in response.headers().iter() {
+            map.entry(k.as_str().to_string())
+                .or_default()
+                .push(v.to_str().unwrap_or("").to_string());
+        }
+        map.into_iter().map(|(k, vs)| (k, vs.join(", "))).collect()
+    };
     let resp_body = response.text().await.unwrap_or_default();
 
     // Record the interaction
@@ -455,17 +461,19 @@ async fn proxy_to_target(
         recorded_at: chrono::Utc::now(),
     };
 
-    // Process interaction into a stub
-    let mut processor = state.recording_processor.write().await;
-    if let Some(stub) = processor.process(&interaction) {
-        // Store the generated stub
+    // Process interaction into a stub. Hold the processor lock ONLY for the
+    // pure in-memory compute, never across the storage/router I/O below — that
+    // previously serialized every proxied request and risked a lock deadlock.
+    let stub_opt = {
+        let mut processor = state.recording_processor.write().await;
+        processor.process(&interaction)
+    };
+    if let Some(stub) = stub_opt {
+        // Store the generated stub and add it to the router incrementally
+        // (O(depth)) rather than rebuilding the whole trie on every request.
         let _ = state.storage.stubs.insert(&stub).await;
-        let mut router = state.router.write().await;
-        if let Ok(all_stubs) = state.storage.stubs.get_all().await {
-            router.rebuild(&all_stubs);
-        }
+        state.router.write().await.add_stub(&stub);
     }
-    drop(processor);
 
     // Update recording state counter
     {
