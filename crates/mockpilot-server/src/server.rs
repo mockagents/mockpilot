@@ -88,6 +88,7 @@ pub async fn start_server_with_config(
 
     let mock_bind = config.server.bind.clone();
     let admin_bind = config.server.admin_bind.clone();
+    let admin_api_key = config.server.admin_api_key.clone();
 
     // HTTP client for the recording proxy, with timeouts so an unreachable or
     // hanging target can't block proxied requests (and the locks they hold)
@@ -117,6 +118,7 @@ pub async fn start_server_with_config(
         router.clone(),
         recording_state.clone(),
         recording_processor.clone(),
+        admin_api_key,
         admin_bind.clone(),
         admin_port,
     );
@@ -219,6 +221,7 @@ async fn start_admin_server(
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
+    admin_api_key: Option<String>,
     bind: String,
     port: u16,
 ) -> Result<()> {
@@ -234,6 +237,7 @@ async fn start_admin_server(
         router,
         recording_state,
         recording_processor,
+        admin_api_key,
         event_tx,
         plugin_registry,
     });

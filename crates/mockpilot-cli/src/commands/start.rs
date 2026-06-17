@@ -1,7 +1,13 @@
 use anyhow::Result;
 use mockpilot_core::config::MockPilotConfig;
 
-pub async fn run(port: u16, admin_port: u16, bind: String, admin_bind: String) -> Result<()> {
+pub async fn run(
+    port: u16,
+    admin_port: u16,
+    bind: String,
+    admin_bind: String,
+    admin_api_key: Option<String>,
+) -> Result<()> {
     tracing::info!(
         r#"
   __  __            _    ____  _ _       _
@@ -17,6 +23,7 @@ pub async fn run(port: u16, admin_port: u16, bind: String, admin_bind: String) -
     config.server.admin_port = admin_port;
     config.server.bind = bind;
     config.server.admin_bind = admin_bind;
+    config.server.admin_api_key = admin_api_key;
 
     mockpilot_server::server::start_server_with_config(port, admin_port, config).await
 }

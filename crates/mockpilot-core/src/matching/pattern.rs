@@ -17,7 +17,7 @@ fn regex_cache() -> &'static Mutex<HashMap<String, Arc<Regex>>> {
 
 /// Compile `pattern`, returning a cached `Arc<Regex>` so each distinct pattern
 /// is compiled at most once for the lifetime of the process.
-fn cached_regex(pattern: &str) -> Result<Arc<Regex>, regex::Error> {
+pub(crate) fn cached_regex(pattern: &str) -> Result<Arc<Regex>, regex::Error> {
     if let Some(re) = regex_cache().lock().unwrap().get(pattern) {
         return Ok(re.clone());
     }
@@ -341,27 +341,63 @@ fn json_equal(
                 return false;
             }
             if ignore_order {
-                let mut matched = vec![false; e.len()];
-                for act_item in a {
-                    let found = e.iter().enumerate().any(|(i, exp_item)| {
-                        !matched[i] && json_equal(act_item, exp_item, ignore_extra, ignore_order)
-                    });
-                    if !found {
-                        return false;
-                    }
-                }
-                // Mark matched items
-                for act_item in a {
-                    for (i, exp_item) in e.iter().enumerate() {
-                        if !matched[i]
-                            && json_equal(act_item, exp_item, ignore_extra, ignore_order)
-                        {
-                            matched[i] = true;
-                            break;
+                // Maximum bipartite matching between actual[i] and expected[j]
+                // (edge iff json_equal). A perfect matching means the arrays are
+                // equal up to ordering. Greedy first-match (the previous impl)
+                // is wrong: an early item can greedily consume an expected that a
+                // later item is the only match for. Use augmenting paths (MP-004).
+                #[allow(clippy::too_many_arguments)]
+                fn try_augment(
+                    ai: usize,
+                    a: &[serde_json::Value],
+                    e: &[serde_json::Value],
+                    ignore_extra: bool,
+                    ignore_order: bool,
+                    match_exp: &mut [Option<usize>],
+                    visited: &mut [bool],
+                ) -> bool {
+                    for ej in 0..e.len() {
+                        if visited[ej] {
+                            continue;
+                        }
+                        if json_equal(&a[ai], &e[ej], ignore_extra, ignore_order) {
+                            visited[ej] = true;
+                            if match_exp[ej].is_none()
+                                || try_augment(
+                                    match_exp[ej].unwrap(),
+                                    a,
+                                    e,
+                                    ignore_extra,
+                                    ignore_order,
+                                    match_exp,
+                                    visited,
+                                )
+                            {
+                                match_exp[ej] = Some(ai);
+                                return true;
+                            }
                         }
                     }
+                    false
                 }
-                matched.iter().all(|m| *m)
+
+                let mut match_exp: Vec<Option<usize>> = vec![None; e.len()];
+                let mut matched_count = 0;
+                for ai in 0..a.len() {
+                    let mut visited = vec![false; e.len()];
+                    if try_augment(
+                        ai,
+                        a,
+                        e,
+                        ignore_extra,
+                        ignore_order,
+                        &mut match_exp,
+                        &mut visited,
+                    ) {
+                        matched_count += 1;
+                    }
+                }
+                matched_count == a.len()
             } else {
                 a.iter()
                     .zip(e.iter())
@@ -463,6 +499,21 @@ mod tests {
         let pattern = StringPattern::Not(Box::new(StringPattern::Contains("error".to_string())));
         assert!(pattern.matches(Some("success")).is_exact);
         assert!(!pattern.matches(Some("error occurred")).is_exact);
+    }
+
+    #[test]
+    fn json_equal_ignore_order_uses_bipartite_matching() {
+        // actual[0]={"x":1} matches both expected; actual[1]={"y":2} matches
+        // only expected[0]={}. Greedy (old impl) lets actual[0] take {} and then
+        // fails actual[1]; correct bipartite matching pairs them the other way.
+        let actual = serde_json::json!([{"x": 1}, {"y": 2}]);
+        let expected = serde_json::json!([{}, {"x": 1}]);
+        assert!(json_equal(&actual, &expected, true, true));
+
+        // A genuinely non-matching pair still fails.
+        let actual2 = serde_json::json!([{"x": 1}, {"x": 2}]);
+        let expected2 = serde_json::json!([{"x": 1}, {"x": 3}]);
+        assert!(!json_equal(&actual2, &expected2, false, true));
     }
 
     #[test]

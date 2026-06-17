@@ -93,7 +93,7 @@ impl UrlPattern {
                 }
             }
 
-            UrlPattern::UrlRegex(pattern) => match regex::Regex::new(pattern) {
+            UrlPattern::UrlRegex(pattern) => match super::pattern::cached_regex(pattern) {
                 Ok(re) => {
                     if re.is_match(url) {
                         MatchResult::exact()
@@ -104,7 +104,7 @@ impl UrlPattern {
                 Err(e) => MatchResult::no_match(format!("Invalid regex: {}", e)),
             },
 
-            UrlPattern::UrlPathRegex(pattern) => match regex::Regex::new(pattern) {
+            UrlPattern::UrlPathRegex(pattern) => match super::pattern::cached_regex(pattern) {
                 Ok(re) => {
                     if re.is_match(path) {
                         MatchResult::exact()

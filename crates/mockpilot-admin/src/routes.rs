@@ -19,6 +19,39 @@ pub struct AdminState {
     pub recording_processor: Arc<RwLock<RecordingProcessor>>,
     pub event_tx: tokio::sync::broadcast::Sender<String>,
     pub plugin_registry: Arc<RwLock<PluginRegistry>>,
+    /// Optional admin API key; when set, requests must authenticate (see
+    /// `require_api_key`).
+    pub admin_api_key: Option<String>,
+}
+
+/// Auth middleware: when an admin API key is configured, require it on every
+/// request except `/health` and `/version` (so healthchecks keep working).
+async fn require_api_key(
+    axum::extract::State(state): axum::extract::State<Arc<AdminState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, axum::http::StatusCode> {
+    let Some(expected) = state.admin_api_key.as_deref() else {
+        return Ok(next.run(req).await); // auth disabled
+    };
+    let path = req.uri().path();
+    if path == "/health" || path == "/version" {
+        return Ok(next.run(req).await);
+    }
+    let provided = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            req.headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+        });
+    match provided {
+        Some(p) if p == expected => Ok(next.run(req).await),
+        _ => Err(axum::http::StatusCode::UNAUTHORIZED),
+    }
 }
 
 /// Build the admin API router with all endpoints.
@@ -142,6 +175,11 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         // Cap request bodies (e.g. /stubs/batch, /openapi/import) so a huge
         // payload can't exhaust process memory. 16 MiB covers large specs.
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
+        // Optional API-key auth (no-op when no key configured).
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key,
+        ))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
