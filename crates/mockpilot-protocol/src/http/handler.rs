@@ -245,7 +245,10 @@ impl HttpHandler {
 
                 let body_str = match &stub.response.body {
                     Some(ResponseBody::Literal(s)) => s.clone(),
-                    Some(ResponseBody::Json(v)) => serde_json::to_string(v).unwrap_or_default(),
+                    Some(ResponseBody::Json(v)) => serde_json::to_string(v).unwrap_or_else(|e| {
+                        tracing::warn!("JSON response serialize error for stub {}: {}", stub.id, e);
+                        r#"{"error":"internal mock server error"}"#.to_string()
+                    }),
                     Some(ResponseBody::Template(t)) => {
                         state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
                             // Log the full error server-side; return a generic

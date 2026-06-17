@@ -32,11 +32,16 @@ enum Commands {
         #[arg(short, long, default_value = "0.0.0.0", env = "MOCKPILOT_BIND")]
         bind: String,
 
-        /// Bind address for the admin API (defaults to localhost-only — the
-        /// admin API is unauthenticated; expose beyond 127.0.0.1 only when
-        /// network-isolated or behind an authenticating proxy)
+        /// Bind address for the admin API (defaults to localhost-only; expose
+        /// beyond 127.0.0.1 only when network-isolated, behind an
+        /// authenticating proxy, or with --admin-api-key set)
         #[arg(long, default_value = "127.0.0.1", env = "MOCKPILOT_ADMIN_BIND")]
         admin_bind: String,
+
+        /// Optional admin API key. When set, admin requests must send it via
+        /// `X-API-Key` or `Authorization: Bearer <key>` (health/version exempt).
+        #[arg(long, env = "MOCKPILOT_ADMIN_API_KEY")]
+        admin_api_key: Option<String>,
     },
 
     /// Import stubs from a file or directory
@@ -70,8 +75,9 @@ async fn main() -> Result<()> {
             admin_port,
             bind,
             admin_bind,
+            admin_api_key,
         } => {
-            commands::start::run(port, admin_port, bind, admin_bind).await?;
+            commands::start::run(port, admin_port, bind, admin_bind, admin_api_key).await?;
         }
         Commands::Import { path } => {
             commands::import::run(&path).await?;
@@ -100,11 +106,13 @@ mod tests {
                 admin_port,
                 bind,
                 admin_bind,
+                admin_api_key,
             } => {
                 assert_eq!(port, 8080);
                 assert_eq!(admin_port, 8081);
                 assert_eq!(bind, "0.0.0.0");
                 assert_eq!(admin_bind, "127.0.0.1");
+                assert!(admin_api_key.is_none());
             }
             _ => panic!("Expected Start command"),
         }

@@ -22,10 +22,16 @@ pub struct ServerConfig {
     /// reachable from other hosts/containers.
     pub bind: String,
     /// Bind address for the admin API. Defaults to `127.0.0.1` — the admin API
-    /// has no authentication and can create/delete stubs, start recordings
-    /// (SSRF surface), read the journal, and reset all state, so it must not be
-    /// exposed beyond localhost by default. Override with care.
+    /// can create/delete stubs, start recordings (SSRF surface), read the
+    /// journal, and reset all state, so it must not be exposed beyond localhost
+    /// by default. Override with care.
     pub admin_bind: String,
+    /// Optional shared secret for the admin API. When set, every admin request
+    /// (except `/health` and `/version`) must present it via `X-API-Key` or
+    /// `Authorization: Bearer <key>`. `None` (default) leaves the API open —
+    /// rely on `admin_bind = 127.0.0.1` in that case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -84,6 +90,7 @@ impl Default for ServerConfig {
             admin_port: 8081,
             bind: "0.0.0.0".to_string(),
             admin_bind: "127.0.0.1".to_string(),
+            admin_api_key: None,
         }
     }
 }
