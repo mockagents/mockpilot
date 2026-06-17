@@ -53,7 +53,19 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_broadcast()
         }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() || v6.is_unspecified() {
+                return true;
+            }
+            // IPv4-mapped (e.g. ::ffff:127.0.0.1) — apply the IPv4 rules so the
+            // v4 internal ranges can't be reached through a v6 literal.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            (seg0 & 0xfe00) == 0xfc00      // unique local fc00::/7
+                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
     }
 }
 
@@ -216,6 +228,11 @@ mod tests {
         assert!(validate_target_url("http://10.0.0.5/").is_err());
         assert!(validate_target_url("http://192.168.1.1/").is_err());
         assert!(validate_target_url("http://0.0.0.0/").is_err());
+        // IPv6 internal ranges and IPv4-mapped forms
+        assert!(validate_target_url("http://[fe80::1]/").is_err()); // link-local
+        assert!(validate_target_url("http://[fc00::1]/").is_err()); // unique-local
+        assert!(validate_target_url("http://[::ffff:127.0.0.1]/").is_err()); // mapped loopback
+        assert!(validate_target_url("http://[::ffff:10.0.0.1]/").is_err()); // mapped private
     }
 
     #[test]

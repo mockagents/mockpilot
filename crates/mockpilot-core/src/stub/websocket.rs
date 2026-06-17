@@ -12,6 +12,10 @@ pub struct WebSocketStub {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub url_pattern: String,
+    /// Selection priority when multiple stubs match the same URL. Lower number =
+    /// higher priority (consistent with `StubMapping`). Defaults to 5.
+    #[serde(default = "default_ws_priority")]
+    pub priority: i32,
     /// Optional message to send immediately after connection is established.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_connect: Option<String>,
@@ -31,12 +35,17 @@ pub struct MessageExchange {
     pub delay_ms: Option<u64>,
 }
 
+fn default_ws_priority() -> i32 {
+    5
+}
+
 impl WebSocketStub {
     pub fn new(url_pattern: String) -> Self {
         Self {
             id: Uuid::new_v4(),
             name: None,
             url_pattern,
+            priority: default_ws_priority(),
             on_connect: None,
             exchanges: vec![],
         }
@@ -81,6 +90,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: Some("Chat stub".to_string()),
             url_pattern: "/ws/chat".to_string(),
+            priority: 5,
             on_connect: Some("Welcome!".to_string()),
             exchanges: vec![MessageExchange {
                 request_pattern: StringPattern::EqualTo("ping".to_string()),

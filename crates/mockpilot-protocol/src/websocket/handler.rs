@@ -29,7 +29,10 @@ impl WebSocketHandler {
         uri: &Uri,
     ) -> Option<Response> {
         let path = uri.path();
-        let stubs = storage.websocket_stubs.find_by_url(path).await.ok()?;
+        let mut stubs = storage.websocket_stubs.find_by_url(path).await.ok()?;
+        // Select by priority (lower = higher) rather than arbitrary insertion
+        // order, so a higher-priority stub can override an earlier one (MP-047).
+        stubs.sort_by_key(|s| s.priority);
         let stub = stubs.into_iter().next()?;
 
         tracing::info!(
@@ -228,6 +231,7 @@ mod tests {
             id: uuid::Uuid::new_v4(),
             name: Some("Chat WS".to_string()),
             url_pattern: "/ws/chat".to_string(),
+            priority: 5,
             on_connect: Some("Welcome to chat!".to_string()),
             exchanges: vec![MessageExchange {
                 request_pattern: StringPattern::EqualTo("ping".to_string()),

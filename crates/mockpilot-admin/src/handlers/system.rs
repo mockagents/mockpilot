@@ -51,6 +51,33 @@ pub async fn reset_all(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    // Also clear the other protocol stub stores and contracts so /reset truly
+    // returns the server to a clean state (MP-041).
+    state
+        .storage
+        .sse_stubs
+        .clear()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    state
+        .storage
+        .websocket_stubs
+        .clear()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    state
+        .storage
+        .graphql_stubs
+        .clear()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    state
+        .storage
+        .grpc_stubs
+        .clear()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     // Rebuild router (now empty)
     let mut router: tokio::sync::RwLockWriteGuard<'_, mockpilot_core::matching::StubRouter> =
         state.router.write().await;

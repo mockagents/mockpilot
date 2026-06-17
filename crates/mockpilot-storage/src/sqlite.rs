@@ -784,14 +784,50 @@ impl ScenarioStore for SqliteScenarioStore {
         let pool = self.pool.clone();
         let now = Utc::now().to_rfc3339();
         tokio::task::spawn_blocking(move || {
-            let conn = pool
+            let mut conn = pool
                 .get()
                 .map_err(|e| StorageError::Database(e.to_string()))?;
-            conn.execute(
-                "UPDATE scenarios SET current_state = 'Started', last_transition_at = ?1",
-                params![now],
-            )
-            .map_err(|e| StorageError::Database(e.to_string()))?;
+            let tx = conn
+                .transaction()
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+
+            // Collect first so the prepared statement is dropped before we write.
+            let rows: Vec<(String, String)> = {
+                let mut stmt = tx
+                    .prepare("SELECT name, scenario_json FROM scenarios")
+                    .map_err(|e| StorageError::Database(e.to_string()))?;
+                let collected = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| StorageError::Database(e.to_string()))?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                collected
+            };
+
+            // Reset the JSON blob too, not just the column — otherwise get()
+            // (which deserializes the blob) keeps returning the old state.
+            for (name, json) in rows {
+                if let Ok(mut scenario) = serde_json::from_str::<Scenario>(&json) {
+                    scenario.transition_to(Scenario::STARTED);
+                    let updated_json = serde_json::to_string(&scenario)?;
+                    tx.execute(
+                        "UPDATE scenarios SET scenario_json = ?1, current_state = 'Started', last_transition_at = ?2 WHERE name = ?3",
+                        params![updated_json, now, name],
+                    )
+                    .map_err(|e| StorageError::Database(e.to_string()))?;
+                } else {
+                    tx.execute(
+                        "UPDATE scenarios SET current_state = 'Started', last_transition_at = ?1 WHERE name = ?2",
+                        params![now, name],
+                    )
+                    .map_err(|e| StorageError::Database(e.to_string()))?;
+                }
+            }
+
+            tx.commit()
+                .map_err(|e| StorageError::Database(e.to_string()))?;
             Ok(())
         })
         .await
