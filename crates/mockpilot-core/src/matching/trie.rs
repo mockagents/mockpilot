@@ -417,7 +417,7 @@ mod tests {
         let stub2 = make_stub(HttpMethod::Post, "/api/posts", 5);
         router.add_stub(&stub1);
 
-        router.rebuild(&[stub2.clone()]);
+        router.rebuild(std::slice::from_ref(&stub2));
         assert_eq!(router.stub_count(), 1);
 
         let candidates = router.find_candidates(&make_request("GET", "/api/users"));

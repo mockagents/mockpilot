@@ -22,11 +22,15 @@ pub struct JournalResponse {
     pub total: u64,
 }
 
+/// Upper bound on how many journal entries a single request may return, so a
+/// caller can't ask for a huge page and exhaust server memory (MP-044).
+const MAX_JOURNAL_LIMIT: u64 = 1_000;
+
 pub async fn get_journal(
     State(state): State<Arc<AdminState>>,
     Query(query): Query<JournalQuery>,
 ) -> Result<Json<JournalResponse>, StatusCode> {
-    let limit = query.limit.unwrap_or(50);
+    let limit = query.limit.unwrap_or(50).min(MAX_JOURNAL_LIMIT);
     let offset = query.offset.unwrap_or(0);
 
     let events = state

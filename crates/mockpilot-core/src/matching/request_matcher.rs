@@ -156,6 +156,25 @@ fn match_path_template(template: &str, path: &str) -> bool {
         .all(|(t, p)| t.starts_with('{') && t.ends_with('}') || t == p)
 }
 
+/// Extract `{name}` -> value bindings by matching a path template against an
+/// actual path. Returns `None` if the path doesn't structurally match.
+fn extract_path_params(template: &str, path: &str) -> Option<HashMap<String, String>> {
+    let template_parts: Vec<&str> = template.split('/').collect();
+    let path_parts: Vec<&str> = path.split('/').collect();
+    if template_parts.len() != path_parts.len() {
+        return None;
+    }
+    let mut params = HashMap::new();
+    for (t, p) in template_parts.iter().zip(path_parts.iter()) {
+        if t.starts_with('{') && t.ends_with('}') {
+            params.insert(t[1..t.len() - 1].to_string(), p.to_string());
+        } else if t != p {
+            return None;
+        }
+    }
+    Some(params)
+}
+
 /// Full request pattern — matches incoming HTTP requests.
 /// Uses weighted scoring with early termination on method/URL mismatch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +252,24 @@ impl RequestPattern {
             field_name: "url".to_string(),
         });
 
+        // Path params (weight: 2.0 each) — only extractable from a templated URL.
+        if !self.path_params.is_empty() {
+            let path = request.url.split('?').next().unwrap_or(&request.url);
+            let captured = match &self.url {
+                UrlPattern::UrlPathTemplate(template) => extract_path_params(template, path),
+                _ => None,
+            };
+            for (name, pattern) in &self.path_params {
+                let value = captured.as_ref().and_then(|c| c.get(name)).map(|s| s.as_str());
+                let param_result = pattern.matches(value);
+                results.push(WeightedMatchResult {
+                    result: param_result,
+                    weight: 2.0,
+                    field_name: format!("path:{}", name),
+                });
+            }
+        }
+
         // Headers (weight: 1.0 each)
         for (name, pattern) in &self.headers {
             let value = request.headers.get(&name.to_lowercase());
@@ -302,6 +339,24 @@ mod tests {
         assert_eq!("Delete".parse::<HttpMethod>().unwrap(), HttpMethod::Delete);
         // Unknown methods map to Any (parsing is infallible).
         assert_eq!("WEIRD".parse::<HttpMethod>().unwrap(), HttpMethod::Any);
+    }
+
+    #[test]
+    fn path_params_constraints_are_evaluated() {
+        let mut path_params = HashMap::new();
+        path_params.insert("id".to_string(), StringPattern::Matches(r"^\d+$".to_string()));
+        let pattern = RequestPattern {
+            method: Some(HttpMethod::Get),
+            url: UrlPattern::UrlPathTemplate("/users/{id}".to_string()),
+            headers: HashMap::new(),
+            query_params: HashMap::new(),
+            cookies: HashMap::new(),
+            body_patterns: vec![],
+            path_params,
+        };
+
+        assert!(pattern.match_request(&make_request("GET", "/users/42")).is_exact);
+        assert!(!pattern.match_request(&make_request("GET", "/users/alice")).is_exact);
     }
 
     #[test]

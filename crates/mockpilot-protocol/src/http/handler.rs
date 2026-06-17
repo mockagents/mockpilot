@@ -219,14 +219,14 @@ impl HttpHandler {
             }
         }
 
-        let duration_ms = start.elapsed().as_millis() as u64;
-
         match best_match {
-            Some((stub, match_result)) if match_result.is_exact => {
-                // Apply response delay if configured
+            Some((mut stub, match_result)) if match_result.is_exact => {
+                // Apply response delay BEFORE measuring duration so the journal
+                // reflects client-perceived latency, not just match time (MP-045).
                 if let Some(ref delay) = stub.response.delay {
                     apply_delay(delay).await;
                 }
+                let duration_ms = start.elapsed().as_millis() as u64;
 
                 // Build HTTP response
                 let status =
@@ -296,6 +296,10 @@ impl HttpHandler {
                             .await;
                     }
                 }
+
+                // Record the hit so hit_count / last_hit_at reflect usage (MP-040).
+                stub.record_hit();
+                let _ = state.storage.stubs.update(&stub).await;
 
                 // Build response with headers
                 let mut response = axum::http::Response::builder().status(status);

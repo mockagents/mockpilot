@@ -108,6 +108,23 @@ fn default_status() -> u16 {
     200
 }
 
+impl ResponseDefinition {
+    /// Name of the first response feature that is accepted by the API but not
+    /// actually honored when serving, or `None` if everything is supported.
+    /// Lets the admin API reject such stubs at creation instead of silently
+    /// returning an empty body / zero delay at serve time.
+    pub fn first_unsupported(&self) -> Option<&'static str> {
+        if matches!(self.body, Some(ResponseBody::File(_))) {
+            return Some("ResponseBody::File");
+        }
+        match self.delay {
+            Some(DelaySpec::LogNormal { .. }) => Some("DelaySpec::LogNormal"),
+            Some(DelaySpec::ChunkedDribble { .. }) => Some("DelaySpec::ChunkedDribble"),
+            _ => None,
+        }
+    }
+}
+
 impl Default for ResponseDefinition {
     fn default() -> Self {
         Self {
@@ -164,6 +181,12 @@ pub enum FaultType {
     MalformedResponse,
     ConnectionReset,
     RandomData { length: usize },
+}
+
+impl StubMapping {
+    pub fn status(&self) -> u16 {
+        self.response.status
+    }
 }
 
 #[cfg(test)]
@@ -248,10 +271,25 @@ mod tests {
         assert_eq!(deserialized.id, stub.id);
         assert_eq!(deserialized.status(), 201);
     }
-}
 
-impl StubMapping {
-    pub fn status(&self) -> u16 {
-        self.response.status
+    #[test]
+    fn response_first_unsupported_flags_unimplemented_features() {
+        let ok = ResponseDefinition {
+            body: Some(ResponseBody::Literal("hi".into())),
+            ..Default::default()
+        };
+        assert!(ok.first_unsupported().is_none());
+
+        let file_body = ResponseDefinition {
+            body: Some(ResponseBody::File("x.json".into())),
+            ..Default::default()
+        };
+        assert_eq!(file_body.first_unsupported(), Some("ResponseBody::File"));
+
+        let lognormal = ResponseDefinition {
+            delay: Some(DelaySpec::LogNormal { median: 1.0, sigma: 0.5 }),
+            ..Default::default()
+        };
+        assert_eq!(lognormal.first_unsupported(), Some("DelaySpec::LogNormal"));
     }
 }

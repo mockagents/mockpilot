@@ -130,6 +130,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: Some("Test WS".to_string()),
             url_pattern: "/ws/test".to_string(),
+            priority: 5,
             on_connect: None,
             exchanges: vec![MessageExchange {
                 request_pattern: StringPattern::EqualTo("hello".to_string()),
