@@ -10,8 +10,15 @@ mockpilot start [OPTIONS]
 Options:
   -p, --port <PORT>              Mock server port [default: 8080] [env: MOCKPILOT_PORT]
   -a, --admin-port <ADMIN_PORT>  Admin API port [default: 8081] [env: MOCKPILOT_ADMIN_PORT]
-  -b, --bind <BIND>              Bind address [default: 0.0.0.0]
+  -b, --bind <BIND>              Mock server bind address [default: 0.0.0.0] [env: MOCKPILOT_BIND]
+      --admin-bind <ADDR>        Admin API bind address [default: 127.0.0.1] [env: MOCKPILOT_ADMIN_BIND]
+      --admin-api-key <KEY>      Optional admin API key [env: MOCKPILOT_ADMIN_API_KEY]
 ```
+
+> **Security defaults:** the mock server binds to all interfaces (`0.0.0.0`) so your
+> app-under-test and other containers can reach it, but the **admin API binds to
+> `127.0.0.1` (localhost only)** because it is powerful and unauthenticated by
+> default. See [Security](security.md) before exposing it.
 
 ## Environment Variables
 
@@ -19,6 +26,9 @@ Options:
 |----------|-------------|---------|
 | `MOCKPILOT_PORT` | Port for the mock server | `8080` |
 | `MOCKPILOT_ADMIN_PORT` | Port for the admin API | `8081` |
+| `MOCKPILOT_BIND` | Bind address for the mock server | `0.0.0.0` |
+| `MOCKPILOT_ADMIN_BIND` | Bind address for the admin API (localhost-only by default) | `127.0.0.1` |
+| `MOCKPILOT_ADMIN_API_KEY` | If set, admin requests must present this key (see [Security](security.md)) | (none) |
 | `MOCKPILOT_STORAGE_BACKEND` | Storage backend: `sqlite`, `postgres`, or `memory` | `sqlite` |
 | `MOCKPILOT_STORAGE_PATH` | Path to SQLite database file | `mockpilot.db` |
 | `MOCKPILOT_POSTGRES_URL` | PostgreSQL connection string | (none) |
@@ -55,7 +65,9 @@ MockPilot supports a TOML configuration file. By default, it looks for `mockpilo
 [server]
 port = 8080
 admin_port = 8081
-bind = "0.0.0.0"
+bind = "0.0.0.0"          # mock server interface
+admin_bind = "127.0.0.1"  # admin API interface (localhost-only by default)
+# admin_api_key = "change-me"  # require this key on admin requests when set
 
 [tls]
 enabled = false
@@ -74,6 +86,8 @@ max_entries = 10000
 [recording]
 sensitive_headers = ["Authorization", "X-API-Key", "Cookie"]
 auto_deduplicate = true
+proxy_connect_timeout_secs = 5   # connect timeout for the recording proxy
+proxy_timeout_secs = 30          # overall request timeout for the recording proxy
 
 [ui]
 enabled = true
@@ -87,7 +101,9 @@ enabled = true
 |-------|------|---------|-------------|
 | `port` | u16 | `8080` | Port for the mock server that receives application requests |
 | `admin_port` | u16 | `8081` | Port for the admin API used for managing stubs |
-| `bind` | String | `"0.0.0.0"` | Network interface to bind to |
+| `bind` | String | `"0.0.0.0"` | Network interface for the **mock** server |
+| `admin_bind` | String | `"127.0.0.1"` | Network interface for the **admin** API. Localhost-only by default — see [Security](security.md) |
+| `admin_api_key` | String | (none) | When set, every admin request must present this key via `X-API-Key` or `Authorization: Bearer <key>` (`/health` and `/version` are exempt) |
 
 ### TLS
 
@@ -136,8 +152,10 @@ The recording engine captures real API interactions and converts them to stubs.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `sensitive_headers` | Vec\<String\> | `["Authorization", "X-API-Key", "Cookie"]` | Headers to exclude from recorded stubs |
+| `sensitive_headers` | Vec\<String\> | `["Authorization", "X-API-Key", "Cookie"]` | Headers to exclude from recorded stubs (callers can add more per-session — see [Recording](recording-playback.md)) |
 | `auto_deduplicate` | bool | `true` | Skip recording duplicate method+path+body combinations |
+| `proxy_connect_timeout_secs` | u64 | `5` | Connect timeout for the recording proxy HTTP client |
+| `proxy_timeout_secs` | u64 | `30` | Overall request timeout for the recording proxy (prevents a slow/unreachable target from hanging requests) |
 
 ### UI
 
@@ -157,6 +175,6 @@ This separation ensures that admin traffic never interferes with mock traffic an
 
 ## Persistence
 
-With SQLite or PostgreSQL storage, stubs are persisted across server restarts. When the server starts, it loads all existing stubs from the database and rebuilds the in-memory trie index for fast routing.
+With SQLite or PostgreSQL storage, **all stub types are persisted** across restarts — HTTP stubs plus SSE, WebSocket, GraphQL, and gRPC stubs, scenarios, the journal, and contracts. When the server starts, it loads existing stubs from the database and rebuilds the in-memory trie index for fast routing.
 
 With in-memory storage, all data is lost when the server stops. This is useful for running tests where you want a clean state each time.

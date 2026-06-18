@@ -6,6 +6,7 @@
 
 - [Getting Started](getting-started.md)
 - [Configuration](configuration.md)
+- [Security](security.md)
 
 # Core Features
 
