@@ -9,9 +9,17 @@ docker run -d \
   --name mockpilot \
   -p 8080:8080 \
   -p 8081:8081 \
+  -e MOCKPILOT_ADMIN_BIND=0.0.0.0 \
   -v mockpilot-data:/data \
   mockpilot/mockpilot:latest
 ```
+
+> **Admin port in Docker:** the admin API binds to `127.0.0.1` by default, so the
+> mapped `-p 8081:8081` is unreachable from the host unless you set
+> `MOCKPILOT_ADMIN_BIND=0.0.0.0` (the bundled compose files already do). Because
+> that exposes the unauthenticated admin API on the published port, set
+> `MOCKPILOT_ADMIN_API_KEY` and only publish `8081` to trusted networks. See
+> [Security](../security.md).
 
 ## Dockerfile
 

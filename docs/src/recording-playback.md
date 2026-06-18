@@ -15,9 +15,15 @@ MockPilot can record real API interactions and automatically convert them into s
 curl -X POST http://localhost:8081/recording/start \
   -H "Content-Type: application/json" \
   -d '{
-    "targetUrl": "https://api.example.com"
+    "targetUrl": "https://api.example.com",
+    "urlFilters": ["/api/"],
+    "sensitiveHeaders": ["X-Session-Token"]
   }'
 ```
+
+- `targetUrl` (required) — the real API to proxy to. It is **validated to prevent SSRF**: only `http`/`https` URLs are accepted, and loopback / link-local / private / unspecified hosts (e.g. `127.0.0.1`, `localhost`, `169.254.169.254`, `10.0.0.0/8`, `[::1]`) are rejected with `400`.
+- `urlFilters` (optional) — only proxy/record requests whose path contains one of these substrings.
+- `sensitiveHeaders` (optional) — **additional** headers to redact for this session, on top of the configured defaults. They are cleared automatically when recording stops.
 
 Response:
 
@@ -71,7 +77,19 @@ Headers listed in the `sensitive_headers` configuration are automatically remove
 - `X-API-Key`
 - `Cookie`
 
-This prevents credentials from being captured in stub definitions.
+This prevents credentials from being captured in stub definitions. You can add
+more headers for a single session via the `sensitiveHeaders` field on
+`POST /recording/start` (cleared when the session stops), or change the defaults
+in configuration.
+
+### SSRF Protection & Timeouts
+
+The recording proxy only forwards to `http`/`https` targets and rejects internal
+addresses (loopback, link-local, private, IPv4-mapped IPv6) to prevent the proxy
+from being used to reach internal services. The proxy HTTP client also has
+connect/request timeouts (`proxy_connect_timeout_secs` / `proxy_timeout_secs`,
+default 5s/30s) so an unreachable or hanging target can't block requests
+indefinitely.
 
 ### Volatile Header Removal
 

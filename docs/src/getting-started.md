@@ -78,10 +78,14 @@ You should see output like:
 ```
 MockPilot starting...
   Mock server:  http://0.0.0.0:8080
-  Admin API:    http://0.0.0.0:8081
+  Admin API:    http://127.0.0.1:8081
   Storage:      SQLite (mockpilot.db)
-  Web UI:       http://0.0.0.0:8081/__admin/ui
+  Web UI:       http://127.0.0.1:8081/__admin/ui
 ```
+
+> The admin API binds to `127.0.0.1` by default. To reach it from another host
+> or container, set `--admin-bind 0.0.0.0` (and ideally `--admin-api-key`). See
+> [Security](security.md).
 
 ## Verify the Server is Running
 
@@ -231,7 +235,8 @@ MockPilot provides several CLI commands:
 
 ```bash
 # Start the server
-mockpilot start [--port 8080] [--admin-port 8081] [--bind 0.0.0.0]
+mockpilot start [--port 8080] [--admin-port 8081] [--bind 0.0.0.0] \
+               [--admin-bind 127.0.0.1] [--admin-api-key <KEY>]
 
 # Import stubs from files (JSON or YAML)
 mockpilot import ./stubs/
@@ -247,6 +252,7 @@ mockpilot version
 ## Next Steps
 
 - [Configuration](configuration.md) -- Learn about all configuration options
+- [Security](security.md) -- Bind addresses, admin API keys, and SSRF protection
 - [Stub Matching](stub-matching.md) -- Understand the powerful pattern matching system
 - [Response Templating](response-templating.md) -- Create dynamic responses
 - [OpenAPI Import](openapi-import.md) -- Auto-generate stubs from your API spec

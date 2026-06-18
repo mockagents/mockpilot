@@ -2,6 +2,29 @@
 
 The MockPilot admin API runs on a separate port (default 8081). All endpoints accept and return JSON.
 
+## Authentication
+
+By default the admin API is **unauthenticated** and bound to `127.0.0.1`. If you
+start MockPilot with an admin API key (`--admin-api-key` / `MOCKPILOT_ADMIN_API_KEY`),
+every request except `GET /health` and `GET /version` must include it:
+
+```
+X-API-Key: <key>
+# or
+Authorization: Bearer <key>
+```
+
+Missing/incorrect keys return `401 Unauthorized`. See [Security](security.md).
+
+## Common status codes & limits
+
+| Code | Meaning |
+|------|---------|
+| `401 Unauthorized` | Admin API key required/incorrect |
+| `413 Payload Too Large` | Request body over the limit (admin 16 MiB, mock 10 MiB) |
+| `422 Unprocessable Entity` | Batch over 1000 items, or a stub using an unimplemented pattern/response feature |
+| `404 Not Found` | No matching stub / unknown id |
+
 ## Stubs
 
 ### List All Stubs
