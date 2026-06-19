@@ -7,6 +7,7 @@ pub async fn run(
     bind: String,
     admin_bind: String,
     admin_api_key: Option<String>,
+    admin_allowed_origins: Vec<String>,
 ) -> Result<()> {
     tracing::info!(
         r#"
@@ -24,6 +25,7 @@ pub async fn run(
     config.server.bind = bind;
     config.server.admin_bind = admin_bind;
     config.server.admin_api_key = admin_api_key;
+    config.server.admin_allowed_origins = admin_allowed_origins;
 
     mockpilot_server::server::start_server_with_config(port, admin_port, config).await
 }

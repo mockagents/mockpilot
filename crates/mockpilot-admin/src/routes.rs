@@ -7,9 +7,25 @@ use mockpilot_plugin::PluginRegistry;
 use mockpilot_storage::traits::Storage;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 
 use crate::handlers;
+
+/// Build the admin CORS layer: permissive when no origins are configured
+/// (local-dev default), otherwise restricted to the given origins.
+fn build_cors(allowed_origins: &[String]) -> CorsLayer {
+    if allowed_origins.is_empty() {
+        return CorsLayer::permissive();
+    }
+    let origins: Vec<axum::http::HeaderValue> = allowed_origins
+        .iter()
+        .filter_map(|o| o.parse().ok())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods(Any)
+        .allow_headers(Any)
+}
 
 /// Shared state for admin API handlers.
 pub struct AdminState {
@@ -22,6 +38,8 @@ pub struct AdminState {
     /// Optional admin API key; when set, requests must authenticate (see
     /// `require_api_key`).
     pub admin_api_key: Option<String>,
+    /// Allowed CORS origins; empty = permissive (any origin).
+    pub admin_allowed_origins: Vec<String>,
 }
 
 /// Auth middleware: when an admin API key is configured, require it on every
@@ -180,6 +198,6 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
             state.clone(),
             require_api_key,
         ))
-        .layer(CorsLayer::permissive())
+        .layer(build_cors(&state.admin_allowed_origins))
         .with_state(state)
 }

@@ -32,6 +32,11 @@ pub struct ServerConfig {
     /// rely on `admin_bind = 127.0.0.1` in that case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_api_key: Option<String>,
+    /// Allowed CORS origins for the admin API. Empty (default) = permissive
+    /// (any origin), convenient for local dev. Set explicit origins to restrict
+    /// cross-origin browser access when the admin API is exposed.
+    #[serde(default)]
+    pub admin_allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -91,6 +96,7 @@ impl Default for ServerConfig {
             bind: "0.0.0.0".to_string(),
             admin_bind: "127.0.0.1".to_string(),
             admin_api_key: None,
+            admin_allowed_origins: Vec::new(),
         }
     }
 }

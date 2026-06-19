@@ -42,6 +42,11 @@ enum Commands {
         /// `X-API-Key` or `Authorization: Bearer <key>` (health/version exempt).
         #[arg(long, env = "MOCKPILOT_ADMIN_API_KEY")]
         admin_api_key: Option<String>,
+
+        /// Comma-separated allowed CORS origins for the admin API. Empty =
+        /// permissive (any origin).
+        #[arg(long, value_delimiter = ',', env = "MOCKPILOT_ADMIN_ALLOWED_ORIGINS")]
+        admin_allowed_origins: Vec<String>,
     },
 
     /// Import stubs from a file or directory
@@ -76,8 +81,17 @@ async fn main() -> Result<()> {
             bind,
             admin_bind,
             admin_api_key,
+            admin_allowed_origins,
         } => {
-            commands::start::run(port, admin_port, bind, admin_bind, admin_api_key).await?;
+            commands::start::run(
+                port,
+                admin_port,
+                bind,
+                admin_bind,
+                admin_api_key,
+                admin_allowed_origins,
+            )
+            .await?;
         }
         Commands::Import { path } => {
             commands::import::run(&path).await?;
@@ -107,12 +121,14 @@ mod tests {
                 bind,
                 admin_bind,
                 admin_api_key,
+                admin_allowed_origins,
             } => {
                 assert_eq!(port, 8080);
                 assert_eq!(admin_port, 8081);
                 assert_eq!(bind, "0.0.0.0");
                 assert_eq!(admin_bind, "127.0.0.1");
                 assert!(admin_api_key.is_none());
+                assert!(admin_allowed_origins.is_empty());
             }
             _ => panic!("Expected Start command"),
         }

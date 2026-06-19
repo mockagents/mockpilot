@@ -29,6 +29,7 @@ Options:
 | `MOCKPILOT_BIND` | Bind address for the mock server | `0.0.0.0` |
 | `MOCKPILOT_ADMIN_BIND` | Bind address for the admin API (localhost-only by default) | `127.0.0.1` |
 | `MOCKPILOT_ADMIN_API_KEY` | If set, admin requests must present this key (see [Security](security.md)) | (none) |
+| `MOCKPILOT_ADMIN_ALLOWED_ORIGINS` | Comma-separated CORS origins for the admin API; empty = permissive | (none) |
 | `MOCKPILOT_STORAGE_BACKEND` | Storage backend: `sqlite`, `postgres`, or `memory` | `sqlite` |
 | `MOCKPILOT_STORAGE_PATH` | Path to SQLite database file | `mockpilot.db` |
 | `MOCKPILOT_POSTGRES_URL` | PostgreSQL connection string | (none) |
@@ -104,6 +105,7 @@ enabled = true
 | `bind` | String | `"0.0.0.0"` | Network interface for the **mock** server |
 | `admin_bind` | String | `"127.0.0.1"` | Network interface for the **admin** API. Localhost-only by default — see [Security](security.md) |
 | `admin_api_key` | String | (none) | When set, every admin request must present this key via `X-API-Key` or `Authorization: Bearer <key>` (`/health` and `/version` are exempt) |
+| `admin_allowed_origins` | Vec\<String\> | `[]` | Allowed CORS origins for the admin API. Empty = permissive (any origin); set to restrict cross-origin browser access |
 
 ### TLS
 
