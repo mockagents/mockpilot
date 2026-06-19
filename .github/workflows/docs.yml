@@ -1,0 +1,39 @@
+name: Docs
+
+# Validate the mdBook user documentation builds (catches broken SUMMARY links,
+# missing pages, and syntax errors).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mdBook
+        env:
+          MDBOOK_VERSION: "0.4.40"
+        run: |
+          mkdir -p "$HOME/bin"
+          url="https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSL "$url" | tar -xz -C "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Build docs
+        run: mdbook build docs
+
+      - name: Upload rendered book
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockpilot-docs
+          path: docs/book
+          if-no-files-found: error
