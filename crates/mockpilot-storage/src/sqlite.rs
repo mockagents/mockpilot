@@ -230,24 +230,100 @@ impl StubStore for SqliteStubStore {
                 .map_err(|e| StorageError::Database(e.to_string()))?
                 .filter_map(|r| r.ok())
                 .filter_map(|(id_str, name, priority, request_json, response_json, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, created_at, updated_at)| {
-                    Some(StubMapping {
-                        id: Uuid::parse_str(&id_str).ok()?,
-                        name,
-                        priority,
-                        request: serde_json::from_str(&request_json).ok()?,
-                        response: serde_json::from_str(&response_json).ok()?,
-                        scenario: scenario_json.and_then(|s| serde_json::from_str(&s).ok()),
-                        metadata: serde_json::from_str(&metadata_json).unwrap_or_default(),
-                        persistent,
-                        insertion_index: insertion_index as u64,
-                        hit_count: hit_count as u64,
-                        last_hit_at: last_hit_at.and_then(|s| s.parse().ok()),
-                        created_at: created_at.parse().unwrap_or_else(|_| Utc::now()),
-                        updated_at: updated_at.parse().unwrap_or_else(|_| Utc::now()),
-                    })
+                    // Build the stub, logging (not silently dropping) any row
+                    // whose id or JSON columns fail to parse — MP-019/MP-020.
+                    let parsed = (|| -> Option<StubMapping> {
+                        Some(StubMapping {
+                            id: Uuid::parse_str(&id_str).ok()?,
+                            name,
+                            priority,
+                            request: serde_json::from_str(&request_json).ok()?,
+                            response: serde_json::from_str(&response_json).ok()?,
+                            scenario: scenario_json.and_then(|s| serde_json::from_str(&s).ok()),
+                            metadata: serde_json::from_str(&metadata_json).unwrap_or_default(),
+                            persistent,
+                            insertion_index: insertion_index as u64,
+                            hit_count: hit_count as u64,
+                            last_hit_at: last_hit_at.and_then(|s| s.parse().ok()),
+                            created_at: created_at.parse().unwrap_or_else(|_| Utc::now()),
+                            updated_at: updated_at.parse().unwrap_or_else(|_| Utc::now()),
+                        })
+                    })();
+                    if parsed.is_none() {
+                        tracing::warn!("Skipping unparseable stub row (id={})", id_str);
+                    }
+                    parsed
                 })
                 .collect();
 
+            Ok(stubs)
+        })
+        .await
+        .map_err(|e| StorageError::Database(e.to_string()))?
+    }
+
+    async fn get_by_ids(&self, ids: &[Uuid]) -> StorageResult<Vec<StubMapping>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool = self.pool.clone();
+        let id_strs: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        tokio::task::spawn_blocking(move || {
+            let conn = pool
+                .get()
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+            let placeholders: Vec<String> =
+                (1..=id_strs.len()).map(|i| format!("?{}", i)).collect();
+            let sql = format!(
+                "SELECT request_json, response_json, id, name, priority, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, created_at, updated_at FROM stubs WHERE id IN ({}) ORDER BY priority, insertion_index",
+                placeholders.join(", ")
+            );
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+            let stubs = stmt
+                .query_map(rusqlite::params_from_iter(id_strs.iter()), |row| {
+                    let request_json: String = row.get(0)?;
+                    let response_json: String = row.get(1)?;
+                    let id_str: String = row.get(2)?;
+                    let name: Option<String> = row.get(3)?;
+                    let priority: i32 = row.get(4)?;
+                    let scenario_json: Option<String> = row.get(5)?;
+                    let metadata_json: String = row.get(6)?;
+                    let persistent: bool = row.get(7)?;
+                    let insertion_index: i64 = row.get(8)?;
+                    let hit_count: i64 = row.get(9)?;
+                    let last_hit_at: Option<String> = row.get(10)?;
+                    let created_at: String = row.get(11)?;
+                    let updated_at: String = row.get(12)?;
+                    Ok((id_str, name, priority, request_json, response_json, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, created_at, updated_at))
+                })
+                .map_err(|e| StorageError::Database(e.to_string()))?
+                .filter_map(|r| r.ok())
+                .filter_map(|(id_str, name, priority, request_json, response_json, scenario_json, metadata_json, persistent, insertion_index, hit_count, last_hit_at, created_at, updated_at)| {
+                    let parsed = (|| -> Option<StubMapping> {
+                        Some(StubMapping {
+                            id: Uuid::parse_str(&id_str).ok()?,
+                            name,
+                            priority,
+                            request: serde_json::from_str(&request_json).ok()?,
+                            response: serde_json::from_str(&response_json).ok()?,
+                            scenario: scenario_json.and_then(|s| serde_json::from_str(&s).ok()),
+                            metadata: serde_json::from_str(&metadata_json).unwrap_or_default(),
+                            persistent,
+                            insertion_index: insertion_index as u64,
+                            hit_count: hit_count as u64,
+                            last_hit_at: last_hit_at.and_then(|s| s.parse().ok()),
+                            created_at: created_at.parse().unwrap_or_else(|_| Utc::now()),
+                            updated_at: updated_at.parse().unwrap_or_else(|_| Utc::now()),
+                        })
+                    })();
+                    if parsed.is_none() {
+                        tracing::warn!("Skipping unparseable stub row (id={})", id_str);
+                    }
+                    parsed
+                })
+                .collect();
             Ok(stubs)
         })
         .await

@@ -26,6 +26,10 @@ pub type StorageResult<T> = Result<T, StorageError>;
 pub trait StubStore: Send + Sync + 'static {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<StubMapping>>;
     async fn get_all(&self) -> StorageResult<Vec<StubMapping>>;
+    /// Fetch multiple stubs by id in a single operation. Used by the hot match
+    /// path to avoid an N+1 lookup over candidate stubs. Order is unspecified;
+    /// missing ids are omitted.
+    async fn get_by_ids(&self, ids: &[Uuid]) -> StorageResult<Vec<StubMapping>>;
     async fn insert(&self, stub: &StubMapping) -> StorageResult<()>;
     async fn update(&self, stub: &StubMapping) -> StorageResult<()>;
     async fn delete(&self, id: &Uuid) -> StorageResult<bool>;
