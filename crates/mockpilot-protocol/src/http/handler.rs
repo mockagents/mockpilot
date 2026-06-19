@@ -141,11 +141,22 @@ impl HttpHandler {
         let candidates = router.find_candidates(&incoming);
         drop(router);
 
+        // Batch-fetch all candidates in one storage call instead of one query
+        // per candidate (MP-006). `candidates` is already priority-ordered.
+        let fetched = state
+            .storage
+            .stubs
+            .get_by_ids(&candidates)
+            .await
+            .unwrap_or_default();
+        let by_id: HashMap<uuid::Uuid, StubMapping> =
+            fetched.into_iter().map(|s| (s.id, s)).collect();
+
         // Full match against candidates
         let mut best_match: Option<(StubMapping, MatchResult)> = None;
 
         for stub_id in candidates {
-            if let Ok(Some(stub)) = state.storage.stubs.get(&stub_id).await {
+            if let Some(stub) = by_id.get(&stub_id) {
                 let result = stub.request.match_request(&incoming);
                 if result.is_exact {
                     // Check scenario state if stub has scenario requirements
@@ -199,22 +210,22 @@ impl HttpHandler {
                                 match best_match {
                                     Some((_, ref best_result))
                                         if best_result.distance <= near_miss.distance => {}
-                                    _ => best_match = Some((stub, near_miss)),
+                                    _ => best_match = Some((stub.clone(), near_miss)),
                                 }
                                 continue; // Don't accept as exact match
                             }
                         }
                     }
-                    best_match = Some((stub, result));
+                    best_match = Some((stub.clone(), result));
                     break; // Exact match found, stop searching
                 }
                 // Track closest near-miss for debugging
                 if let Some((_, ref best_result)) = best_match {
                     if result.distance < best_result.distance {
-                        best_match = Some((stub, result));
+                        best_match = Some((stub.clone(), result));
                     }
                 } else {
-                    best_match = Some((stub, result));
+                    best_match = Some((stub.clone(), result));
                 }
             }
         }
@@ -287,7 +298,9 @@ impl HttpHandler {
                     match_result,
                     duration_ms,
                 );
-                let _ = state.storage.journal.add(&event).await;
+                if let Err(e) = state.storage.journal.add(&event).await {
+                    tracing::warn!("Failed to write journal entry: {}", e);
+                }
 
                 // Transition scenario state if configured
                 if let Some(ref scenario_ref) = stub.scenario {
@@ -370,7 +383,9 @@ impl HttpHandler {
                     .unwrap_or_else(|| MatchResult::no_match("No stubs configured"));
 
                 let event = ServeEvent::unmatched(recorded_request, match_result);
-                let _ = state.storage.journal.add(&event).await;
+                if let Err(e) = state.storage.journal.add(&event).await {
+                    tracing::warn!("Failed to write journal entry: {}", e);
+                }
 
                 axum::http::Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -493,7 +508,9 @@ async fn proxy_to_target(
         recorded_request,
         MatchResult::no_match("Proxied to recording target"),
     );
-    let _ = state.storage.journal.add(&event).await;
+    if let Err(e) = state.storage.journal.add(&event).await {
+        tracing::warn!("Failed to write journal entry: {}", e);
+    }
 
     // Build response to return to client
     let status = StatusCode::from_u16(resp_status).unwrap_or(StatusCode::OK);

@@ -44,6 +44,11 @@ impl StubStore for InMemoryStubStore {
         Ok(list)
     }
 
+    async fn get_by_ids(&self, ids: &[Uuid]) -> StorageResult<Vec<StubMapping>> {
+        let store = self.stubs.read().unwrap_or_else(|e| e.into_inner());
+        Ok(ids.iter().filter_map(|id| store.get(id).cloned()).collect())
+    }
+
     async fn insert(&self, stub: &StubMapping) -> StorageResult<()> {
         self.stubs.write().unwrap_or_else(|e| e.into_inner()).insert(stub.id, stub.clone());
         Ok(())
@@ -610,6 +615,25 @@ mod tests {
 
         store.clear().await.unwrap();
         assert_eq!(store.count().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_stub_get_by_ids() {
+        let store = InMemoryStubStore::new();
+        let s1 = make_stub("/a");
+        let s2 = make_stub("/b");
+        let s3 = make_stub("/c");
+        store.insert(&s1).await.unwrap();
+        store.insert(&s2).await.unwrap();
+        store.insert(&s3).await.unwrap();
+
+        let missing = Uuid::new_v4();
+        let got = store.get_by_ids(&[s1.id, s3.id, missing]).await.unwrap();
+        assert_eq!(got.len(), 2); // missing id omitted
+        let ids: Vec<Uuid> = got.iter().map(|s| s.id).collect();
+        assert!(ids.contains(&s1.id) && ids.contains(&s3.id));
+
+        assert!(store.get_by_ids(&[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -168,8 +168,29 @@ impl StubStore for PostgresStubStore {
 
         let mut stubs = Vec::with_capacity(rows.len());
         for (data,) in rows {
-            if let Ok(stub) = serde_json::from_value::<StubMapping>(data) {
-                stubs.push(stub);
+            match serde_json::from_value::<StubMapping>(data) {
+                Ok(stub) => stubs.push(stub),
+                Err(e) => tracing::warn!("Skipping unparseable stub row: {}", e),
+            }
+        }
+        Ok(stubs)
+    }
+
+    async fn get_by_ids(&self, ids: &[Uuid]) -> StorageResult<Vec<StubMapping>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM stubs WHERE id = ANY($1)")
+                .bind(ids)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+        let mut stubs = Vec::with_capacity(rows.len());
+        for (data,) in rows {
+            match serde_json::from_value::<StubMapping>(data) {
+                Ok(stub) => stubs.push(stub),
+                Err(e) => tracing::warn!("Skipping unparseable stub row: {}", e),
             }
         }
         Ok(stubs)

@@ -44,18 +44,22 @@ impl PathTrie {
         }
     }
 
-    fn insert(&mut self, path: &str, stub_ref: StubRef) {
+    fn insert(&mut self, path: &str, stub_ref: StubRef, sort: bool) {
         let segments: Vec<&str> = path
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
-        self.insert_segments(&segments, stub_ref);
+        self.insert_segments(&segments, stub_ref, sort);
     }
 
-    fn insert_segments(&mut self, segments: &[&str], stub_ref: StubRef) {
+    fn insert_segments(&mut self, segments: &[&str], stub_ref: StubRef, sort: bool) {
         if segments.is_empty() {
             self.stub_refs.push(stub_ref);
-            self.stub_refs.sort_by_key(|s| s.priority);
+            // During bulk rebuild we sort once at the end (see sort_all) to avoid
+            // O(N² log N) work; single inserts sort their node immediately.
+            if sort {
+                self.stub_refs.sort_by_key(|s| s.priority);
+            }
             return;
         }
 
@@ -63,7 +67,15 @@ impl PathTrie {
             .children
             .entry(segments[0].to_string())
             .or_insert_with(PathTrie::new);
-        child.insert_segments(&segments[1..], stub_ref);
+        child.insert_segments(&segments[1..], stub_ref, sort);
+    }
+
+    /// Sort every node's stub_refs by priority. Called once after a bulk rebuild.
+    fn sort_all(&mut self) {
+        self.stub_refs.sort_by_key(|s| s.priority);
+        for child in self.children.values_mut() {
+            child.sort_all();
+        }
     }
 
     fn find(&self, path: &str) -> Vec<&StubRef> {
@@ -147,6 +159,12 @@ impl StubRouter {
     /// Add a stub to the router. Stubs with static paths go into the trie,
     /// dynamic patterns (regex, template) go into the linear scan list.
     pub fn add_stub(&mut self, stub: &StubMapping) {
+        self.add_stub_inner(stub, true);
+    }
+
+    /// Shared add logic. `sort = false` defers ordering to the caller, used by
+    /// `rebuild` to sort once at the end instead of on every insert.
+    fn add_stub_inner(&mut self, stub: &StubMapping, sort: bool) {
         let stub_ref = StubRef {
             id: stub.id,
             priority: stub.priority,
@@ -165,11 +183,13 @@ impl StubRouter {
         // Route to trie or dynamic list based on URL pattern type
         match stub.request.url.static_path() {
             Some(path) => {
-                self.trie.insert(path, stub_ref);
+                self.trie.insert(path, stub_ref, sort);
             }
             None => {
                 self.dynamic_stubs.push((stub.id, stub.priority));
-                self.dynamic_stubs.sort_by_key(|(_, p)| *p);
+                if sort {
+                    self.dynamic_stubs.sort_by_key(|(_, p)| *p);
+                }
             }
         }
     }
@@ -262,8 +282,11 @@ impl StubRouter {
         self.method_index.clear();
 
         for stub in stubs {
-            self.add_stub(stub);
+            self.add_stub_inner(stub, false);
         }
+        // Sort once after the bulk insert (MP-023).
+        self.trie.sort_all();
+        self.dynamic_stubs.sort_by_key(|(_, p)| *p);
     }
 
     pub fn stub_count(&self) -> usize {
