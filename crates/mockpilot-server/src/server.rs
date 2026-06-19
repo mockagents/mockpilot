@@ -89,6 +89,7 @@ pub async fn start_server_with_config(
     let mock_bind = config.server.bind.clone();
     let admin_bind = config.server.admin_bind.clone();
     let admin_api_key = config.server.admin_api_key.clone();
+    let admin_allowed_origins = config.server.admin_allowed_origins.clone();
 
     // HTTP client for the recording proxy, with timeouts so an unreachable or
     // hanging target can't block proxied requests (and the locks they hold)
@@ -119,6 +120,7 @@ pub async fn start_server_with_config(
         recording_state.clone(),
         recording_processor.clone(),
         admin_api_key,
+        admin_allowed_origins,
         admin_bind.clone(),
         admin_port,
     );
@@ -216,12 +218,14 @@ async fn mock_request_handler(
     .into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_admin_server(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
     admin_api_key: Option<String>,
+    admin_allowed_origins: Vec<String>,
     bind: String,
     port: u16,
 ) -> Result<()> {
@@ -238,6 +242,7 @@ async fn start_admin_server(
         recording_state,
         recording_processor,
         admin_api_key,
+        admin_allowed_origins,
         event_tx,
         plugin_registry,
     });

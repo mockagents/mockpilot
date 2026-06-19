@@ -90,10 +90,12 @@ empty body):
 
 ## CORS
 
-The admin API currently uses a permissive CORS policy so the embedded web UI
-can call it from a browser. If you expose the admin API, prefer enabling an API
-key and/or fronting it with an authenticating reverse proxy rather than relying
-on CORS for protection.
+The admin API uses a **permissive** CORS policy by default so the embedded web
+UI and local tools can call it from a browser. To restrict cross-origin access,
+set `admin_allowed_origins` (config) or `MOCKPILOT_ADMIN_ALLOWED_ORIGINS`
+(comma-separated env) to an explicit origin list. If you expose the admin API,
+prefer enabling an API key and/or restricting origins rather than relying on the
+default permissive policy.
 
 ## Checklist for exposing the admin API
 

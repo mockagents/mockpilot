@@ -254,21 +254,39 @@ impl HttpHandler {
                     incoming.body.as_deref(),
                 );
 
-                let body_str = match &stub.response.body {
-                    Some(ResponseBody::Literal(s)) => s.clone(),
-                    Some(ResponseBody::Json(v)) => serde_json::to_string(v).unwrap_or_else(|e| {
-                        tracing::warn!("JSON response serialize error for stub {}: {}", stub.id, e);
-                        r#"{"error":"internal mock server error"}"#.to_string()
-                    }),
+                // `body_str` is the text form recorded in the journal; `body_bytes`
+                // is what goes on the wire (Base64 is decoded to real binary).
+                let (body_str, body_bytes): (String, Vec<u8>) = match &stub.response.body {
+                    Some(ResponseBody::Literal(s)) => (s.clone(), s.clone().into_bytes()),
+                    Some(ResponseBody::Json(v)) => {
+                        let s = serde_json::to_string(v).unwrap_or_else(|e| {
+                            tracing::warn!("JSON response serialize error for stub {}: {}", stub.id, e);
+                            r#"{"error":"internal mock server error"}"#.to_string()
+                        });
+                        let bytes = s.clone().into_bytes();
+                        (s, bytes)
+                    }
                     Some(ResponseBody::Template(t)) => {
-                        state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
+                        let s = state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
                             // Log the full error server-side; return a generic
                             // body so template internals don't leak to clients.
                             tracing::warn!("Template render error for stub {}: {}", stub.id, e);
                             r#"{"error":"internal mock server error"}"#.to_string()
-                        })
+                        });
+                        let bytes = s.clone().into_bytes();
+                        (s, bytes)
                     }
-                    _ => String::new(),
+                    Some(ResponseBody::Base64(b)) => {
+                        use base64::Engine;
+                        match base64::engine::general_purpose::STANDARD.decode(b) {
+                            Ok(bytes) => (b.clone(), bytes),
+                            Err(e) => {
+                                tracing::warn!("Invalid base64 response body for stub {}: {}", stub.id, e);
+                                (String::new(), Vec::new())
+                            }
+                        }
+                    }
+                    _ => (String::new(), Vec::new()),
                 };
 
                 // Record serve event
@@ -325,7 +343,7 @@ impl HttpHandler {
                     }
                 }
                 response
-                    .body(Body::from(body_str))
+                    .body(Body::from(body_bytes))
                     .unwrap_or_else(|_| {
                         axum::http::Response::builder()
                             .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -460,7 +478,19 @@ async fn proxy_to_target(
         }
         map.into_iter().map(|(k, vs)| (k, vs.join(", "))).collect()
     };
-    let resp_body = response.text().await.unwrap_or_default();
+    // Read the body as bytes so binary responses survive (MP-018). Keep a text
+    // form for the journal/recorded stub: UTF-8 as-is, otherwise base64.
+    let resp_bytes = response.bytes().await.unwrap_or_default();
+    let (resp_body, is_binary) = match std::str::from_utf8(&resp_bytes) {
+        Ok(s) => (s.to_string(), false),
+        Err(_) => {
+            use base64::Engine;
+            (
+                base64::engine::general_purpose::STANDARD.encode(&resp_bytes),
+                true,
+            )
+        }
+    };
 
     // Record the interaction
     let recorded_request = RecordedRequest {
@@ -490,7 +520,12 @@ async fn proxy_to_target(
         let mut processor = state.recording_processor.write().await;
         processor.process(&interaction)
     };
-    if let Some(stub) = stub_opt {
+    if let Some(mut stub) = stub_opt {
+        // For non-UTF8 upstream bodies, store the stub body as Base64 so it
+        // round-trips correctly when replayed (MP-018).
+        if is_binary {
+            stub.response.body = Some(ResponseBody::Base64(resp_body.clone()));
+        }
         // Store the generated stub and add it to the router incrementally
         // (O(depth)) rather than rebuilding the whole trie on every request.
         let _ = state.storage.stubs.insert(&stub).await;
@@ -524,7 +559,7 @@ async fn proxy_to_target(
 
     Some(
         response_builder
-            .body(Body::from(resp_body))
+            .body(Body::from(resp_bytes))
             .unwrap_or_else(|_| {
                 axum::http::Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -934,6 +969,39 @@ mod tests {
             "Expected body to contain 'Hello GET', got: {}",
             body_str
         );
+    }
+
+    #[tokio::test]
+    async fn test_base64_response_body_served_as_binary() {
+        use base64::Engine;
+        let state = make_state().await;
+        let raw: Vec<u8> = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01, 0xFF];
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+        let request_pattern = make_request_pattern(
+            Some(HttpMethod::Get),
+            UrlPattern::UrlPath("/binary".to_string()),
+        );
+        let response_def = ResponseDefinition {
+            status: 200,
+            body: Some(ResponseBody::Base64(b64)),
+            ..Default::default()
+        };
+        let stub = StubMapping::new(request_pattern, response_def);
+        insert_stub(&state, &stub).await;
+
+        let response = HttpHandler::handle_request(
+            State(state),
+            Method::GET,
+            "/binary".parse::<Uri>().unwrap(),
+            HeaderMap::new(),
+            axum::body::Bytes::new(),
+        )
+        .await
+        .into_response();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.to_vec(), raw, "base64 body should decode to raw bytes");
     }
 
     // ── Edge-case tests ──
