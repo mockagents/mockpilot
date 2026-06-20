@@ -721,10 +721,15 @@ async fn pg_json_all<T: serde::de::DeserializeOwned>(
         .fetch_all(pool)
         .await
         .map_err(|e| StorageError::Database(e.to_string()))?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(d,)| serde_json::from_value(d).ok())
-        .collect())
+    let mut items = Vec::with_capacity(rows.len());
+    for (d,) in rows {
+        match serde_json::from_value(d) {
+            Ok(v) => items.push(v),
+            // Don't silently drop a corrupt row — log it (MP-034).
+            Err(e) => tracing::warn!("Skipping unparseable {} row: {}", table, e),
+        }
+    }
+    Ok(items)
 }
 
 async fn pg_json_delete(pool: &PgPool, table: &str, id: &Uuid) -> StorageResult<bool> {
@@ -744,6 +749,22 @@ async fn pg_json_clear(pool: &PgPool, table: &str) -> StorageResult<()> {
         .await
         .map_err(|e| StorageError::Database(e.to_string()))?;
     Ok(())
+}
+
+/// All path prefixes a WebSocket stub could match (the path itself and each
+/// ancestor segment), so a prefix match becomes an indexable `= ANY(...)` query.
+fn ancestor_paths(path: &str) -> Vec<String> {
+    let mut out = vec![path.to_string()];
+    let mut cur = path;
+    while let Some(idx) = cur.rfind('/') {
+        let parent = &cur[..idx];
+        if parent.is_empty() {
+            break;
+        }
+        out.push(parent.to_string());
+        cur = parent;
+    }
+    out
 }
 
 pub struct PostgresSseStubStore {
@@ -834,10 +855,21 @@ impl WebSocketStubStore for PostgresWebSocketStubStore {
         pg_json_delete(&self.pool, "websocket_stubs", id).await
     }
     async fn find_by_url(&self, url: &str) -> StorageResult<Vec<WebSocketStub>> {
-        // WebSocket matches an exact path or a parent prefix; load and filter
-        // (the set is small, and matches_url encodes the prefix rule).
-        let all = self.get_all().await?;
-        Ok(all.into_iter().filter(|s| s.matches_url(url)).collect())
+        // Indexed lookup: query the path plus its ancestors (the prefix rule
+        // encoded by matches_url) via `url_path = ANY(...)` instead of scanning
+        // the whole table (MP-033). matches_url is re-applied defensively.
+        let ancestors = ancestor_paths(url);
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM websocket_stubs WHERE url_path = ANY($1)")
+                .bind(&ancestors)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
+        let stubs: Vec<WebSocketStub> = rows
+            .into_iter()
+            .filter_map(|(d,)| serde_json::from_value(d).ok())
+            .collect();
+        Ok(stubs.into_iter().filter(|s| s.matches_url(url)).collect())
     }
     async fn clear(&self) -> StorageResult<()> {
         pg_json_clear(&self.pool, "websocket_stubs").await
