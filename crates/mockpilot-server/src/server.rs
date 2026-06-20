@@ -75,14 +75,12 @@ pub async fn start_server_with_config(
 
     // Shared recording state between mock and admin servers
     let recording_state = Arc::new(RwLock::new(RecordingState::stopped()));
+    // Build the recording processor from config rather than hardcoded defaults
+    // (MP-036).
     let recording_processor = Arc::new(RwLock::new(
         mockpilot_core::recording::RecordingProcessor::new(
-            vec![
-                "Authorization".to_string(),
-                "X-API-Key".to_string(),
-                "Cookie".to_string(),
-            ],
-            true,
+            config.recording.sensitive_headers.clone(),
+            config.recording.auto_deduplicate,
         ),
     ));
 
@@ -111,6 +109,7 @@ pub async fn start_server_with_config(
         recording_state.clone(),
         recording_processor.clone(),
         http_client,
+        config.journal.max_entries,
         mock_bind.clone(),
         mock_port,
     );
@@ -132,12 +131,14 @@ pub async fn start_server_with_config(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_mock_server(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
     http_client: reqwest::Client,
+    journal_max_entries: u64,
     bind: String,
     port: u16,
 ) -> Result<()> {
@@ -149,6 +150,7 @@ async fn start_mock_server(
         recording_state,
         recording_processor,
         http_client,
+        journal_max_entries,
     });
 
     let app = Router::new()

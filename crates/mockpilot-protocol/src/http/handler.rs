@@ -21,6 +21,9 @@ pub struct AppState {
     pub recording_state: Arc<RwLock<RecordingState>>,
     pub recording_processor: Arc<RwLock<RecordingProcessor>>,
     pub http_client: reqwest::Client,
+    /// Maximum journal entries to retain; older ones are evicted after each
+    /// write. 0 disables eviction (unbounded).
+    pub journal_max_entries: u64,
 }
 
 pub struct HttpHandler;
@@ -316,9 +319,7 @@ impl HttpHandler {
                     match_result,
                     duration_ms,
                 );
-                if let Err(e) = state.storage.journal.add(&event).await {
-                    tracing::warn!("Failed to write journal entry: {}", e);
-                }
+                record_journal(&state, &event).await;
 
                 // Transition scenario state if configured
                 if let Some(ref scenario_ref) = stub.scenario {
@@ -401,9 +402,7 @@ impl HttpHandler {
                     .unwrap_or_else(|| MatchResult::no_match("No stubs configured"));
 
                 let event = ServeEvent::unmatched(recorded_request, match_result);
-                if let Err(e) = state.storage.journal.add(&event).await {
-                    tracing::warn!("Failed to write journal entry: {}", e);
-                }
+                record_journal(&state, &event).await;
 
                 axum::http::Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -543,9 +542,7 @@ async fn proxy_to_target(
         recorded_request,
         MatchResult::no_match("Proxied to recording target"),
     );
-    if let Err(e) = state.storage.journal.add(&event).await {
-        tracing::warn!("Failed to write journal entry: {}", e);
-    }
+    record_journal(state, &event).await;
 
     // Build response to return to client
     let status = StatusCode::from_u16(resp_status).unwrap_or(StatusCode::OK);
@@ -567,6 +564,21 @@ async fn proxy_to_target(
                     .unwrap()
             }),
     )
+}
+
+/// Write a journal event, then enforce the configured retention cap (MP-035).
+/// Logs write failures rather than swallowing them.
+async fn record_journal(state: &Arc<AppState>, event: &ServeEvent) {
+    if let Err(e) = state.storage.journal.add(event).await {
+        tracing::warn!("Failed to write journal entry: {}", e);
+    }
+    if state.journal_max_entries > 0 {
+        let _ = state
+            .storage
+            .journal
+            .evict_oldest(state.journal_max_entries)
+            .await;
+    }
 }
 
 fn extract_headers(headers: &HeaderMap) -> HashMap<String, String> {
@@ -662,6 +674,7 @@ mod tests {
             })),
             recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
             http_client: reqwest::Client::new(),
+            journal_max_entries: 10_000,
         })
     }
 
@@ -838,6 +851,40 @@ mod tests {
         let events = state.storage.journal.get_recent(1, 0).await.unwrap();
         assert_eq!(events.len(), 1);
         assert!(!events[0].was_matched);
+    }
+
+    #[tokio::test]
+    async fn test_journal_eviction_enforces_max_entries() {
+        // State with a tiny retention cap (MP-035).
+        let state = Arc::new(AppState {
+            storage: Arc::new(create_memory_storage()),
+            router: Arc::new(RwLock::new(StubRouter::new())),
+            template_engine: Arc::new(TemplateEngine::new()),
+            recording_state: Arc::new(RwLock::new(RecordingState {
+                active: false,
+                target_url: String::new(),
+                started_at: None,
+                interactions_captured: 0,
+                url_filters: vec![],
+            })),
+            recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
+            http_client: reqwest::Client::new(),
+            journal_max_entries: 3,
+        });
+
+        for i in 0..6 {
+            let _ = HttpHandler::handle_request(
+                State(state.clone()),
+                Method::GET,
+                format!("/x/{}", i).parse::<Uri>().unwrap(),
+                HeaderMap::new(),
+                axum::body::Bytes::new(),
+            )
+            .await;
+        }
+
+        let count = state.storage.journal.count().await.unwrap();
+        assert!(count <= 3, "journal should be capped at 3, got {}", count);
     }
 
     #[tokio::test]

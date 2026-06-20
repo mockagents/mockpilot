@@ -50,6 +50,7 @@ fn create_test_state() -> Arc<AppState> {
         })),
         recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
         http_client: reqwest::Client::new(),
+        journal_max_entries: 10_000,
     })
 }
 
