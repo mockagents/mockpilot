@@ -731,8 +731,12 @@ fn row_to_serve_event(row: &rusqlite::Row<'_>) -> Result<ServeEvent, StorageErro
     let timestamp_str: String = row.get(6).map_err(|e| StorageError::Database(e.to_string()))?;
     let duration_ms: Option<i64> = row.get(7).map_err(|e| StorageError::Database(e.to_string()))?;
 
+    // Propagate (rather than silently substitute a nil UUID) so a corrupt id is
+    // surfaced as an error and the row is skipped by callers — MP-032.
+    let id = Uuid::parse_str(&id_str)
+        .map_err(|e| StorageError::Database(format!("Invalid journal id '{}': {}", id_str, e)))?;
     Ok(ServeEvent {
-        id: Uuid::parse_str(&id_str).unwrap_or_default(),
+        id,
         stub_id: stub_id_str.and_then(|s| Uuid::parse_str(&s).ok()),
         was_matched,
         request: serde_json::from_str(&request_json)?,
