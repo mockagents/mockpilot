@@ -28,28 +28,27 @@ pub async fn start_server(
     let mp = mock_port.unwrap_or(s.mock_port);
     let ap = admin_port.unwrap_or(s.admin_port);
 
-    // Verify both ports are bindable BEFORE marking the server running, so a
-    // port-in-use (or other bind) failure surfaces as an error instead of
-    // leaving `running = true` for a server that never came up (MP-038). The
-    // listeners are dropped immediately; the spawned server rebinds them.
-    // (mock binds 0.0.0.0, admin binds 127.0.0.1 — match those here.)
-    for (label, host, port) in [("mock", "0.0.0.0", mp), ("admin", "127.0.0.1", ap)] {
-        match tokio::net::TcpListener::bind((host, port)).await {
-            Ok(listener) => drop(listener),
-            Err(e) => return Err(format!("Cannot bind {label} port {port}: {e}")),
-        }
-    }
-
-    s.mock_port = mp;
-    s.admin_port = ap;
-
-    // Spawn server in background
+    // Spawn the server and wait for it to actually bind both listeners before
+    // marking it running (MP-038). The server signals readiness via `ready`
+    // once both ports are bound, or an error if binding fails.
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
-        if let Err(e) = mockpilot_server::start_server(mp, ap).await {
+        let cfg = mockpilot_core::config::MockPilotConfig::default();
+        if let Err(e) =
+            mockpilot_server::start_server_with_ready(mp, ap, cfg, ready_tx).await
+        {
             tracing::error!("Server error: {}", e);
         }
     });
 
+    match ready_rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(msg)) => return Err(msg),
+        Err(_) => return Err("Server task exited before signaling readiness".to_string()),
+    }
+
+    s.mock_port = mp;
+    s.admin_port = ap;
     s.running = true;
 
     Ok(ServerInfo {

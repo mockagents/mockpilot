@@ -16,13 +16,35 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 pub async fn start_server(mock_port: u16, admin_port: u16) -> Result<()> {
-    start_server_with_config(mock_port, admin_port, MockPilotConfig::default()).await
+    run(mock_port, admin_port, MockPilotConfig::default(), None).await
 }
 
 pub async fn start_server_with_config(
     mock_port: u16,
     admin_port: u16,
     config: MockPilotConfig,
+) -> Result<()> {
+    run(mock_port, admin_port, config, None).await
+}
+
+/// Like [`start_server_with_config`] but signals readiness through `ready` once
+/// BOTH listeners are bound (`Ok`) — or once binding fails (`Err`) — *before*
+/// serving begins. Lets a supervisor (e.g. the Tauri desktop app) know the
+/// server is actually up rather than racing on a flag (MP-038).
+pub async fn start_server_with_ready(
+    mock_port: u16,
+    admin_port: u16,
+    config: MockPilotConfig,
+    ready: tokio::sync::oneshot::Sender<std::result::Result<(), String>>,
+) -> Result<()> {
+    run(mock_port, admin_port, config, Some(ready)).await
+}
+
+async fn run(
+    mock_port: u16,
+    admin_port: u16,
+    config: MockPilotConfig,
+    ready: Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
 ) -> Result<()> {
     // Create storage based on config
     let storage = match config.storage.backend {
@@ -102,46 +124,81 @@ pub async fn start_server_with_config(
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
-    // Start mock server and admin server concurrently
-    let mock_handle = start_mock_server(
+    // Build both apps, then bind BOTH listeners before serving so we can signal
+    // readiness accurately (a port-in-use failure surfaces as an error, not a
+    // half-started server) — MP-038.
+    let mock_app = build_mock_app(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
         recording_processor.clone(),
         http_client,
         config.journal.max_entries,
-        mock_bind.clone(),
-        mock_port,
     );
-    let admin_handle = start_admin_server(
+    let admin_app = build_admin_app(
         storage.clone(),
         router.clone(),
         recording_state.clone(),
         recording_processor.clone(),
         admin_api_key,
         admin_allowed_origins,
-        admin_bind.clone(),
-        admin_port,
     );
+
+    let mock_listener = match tokio::net::TcpListener::bind(format!("{}:{}", mock_bind, mock_port))
+        .await
+    {
+        Ok(l) => l,
+        Err(e) => {
+            let msg = format!("Failed to bind mock server {}:{}: {}", mock_bind, mock_port, e);
+            if let Some(tx) = ready {
+                let _ = tx.send(Err(msg.clone()));
+            }
+            return Err(anyhow::anyhow!(msg));
+        }
+    };
+    let admin_listener =
+        match tokio::net::TcpListener::bind(format!("{}:{}", admin_bind, admin_port)).await {
+            Ok(l) => l,
+            Err(e) => {
+                let msg = format!(
+                    "Failed to bind admin server {}:{}: {}",
+                    admin_bind, admin_port, e
+                );
+                if let Some(tx) = ready {
+                    let _ = tx.send(Err(msg.clone()));
+                }
+                return Err(anyhow::anyhow!(msg));
+            }
+        };
+
+    // Both listeners are bound — the server is ready to accept connections.
+    if let Some(tx) = ready {
+        let _ = tx.send(Ok(()));
+    }
 
     tracing::info!("Mock server listening on {}:{}", mock_bind, mock_port);
     tracing::info!("Admin API listening on {}:{}", admin_bind, admin_port);
 
-    tokio::try_join!(mock_handle, admin_handle)?;
+    tokio::try_join!(
+        async { axum::serve(mock_listener, mock_app).await.map_err(anyhow::Error::from) },
+        async {
+            axum::serve(admin_listener, admin_app)
+                .await
+                .map_err(anyhow::Error::from)
+        },
+    )?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn start_mock_server(
+fn build_mock_app(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
     http_client: reqwest::Client,
     journal_max_entries: u64,
-    bind: String,
-    port: u16,
-) -> Result<()> {
+) -> Router {
     let template_engine = Arc::new(TemplateEngine::new());
     let state = Arc::new(AppState {
         storage,
@@ -153,13 +210,9 @@ async fn start_mock_server(
         journal_max_entries,
     });
 
-    let app = Router::new()
+    Router::new()
         .fallback(any(mock_request_handler))
-        .with_state(state);
-
-    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind, port)).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(state)
 }
 
 /// Unified mock handler that checks for WebSocket upgrades first,
@@ -221,16 +274,14 @@ async fn mock_request_handler(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn start_admin_server(
+fn build_admin_app(
     storage: Arc<Storage>,
     router: Arc<RwLock<StubRouter>>,
     recording_state: Arc<RwLock<RecordingState>>,
     recording_processor: Arc<RwLock<mockpilot_core::recording::RecordingProcessor>>,
     admin_api_key: Option<String>,
     admin_allowed_origins: Vec<String>,
-    bind: String,
-    port: u16,
-) -> Result<()> {
+) -> Router {
     // Event bus for the admin WebSocket. Capacity 256: if a client falls more
     // than 256 events behind, it gets a `{"type":"lagged","missed":N}` notice
     // (see ws_handler) rather than silently missing events.
@@ -248,9 +299,5 @@ async fn start_admin_server(
         event_tx,
         plugin_registry,
     });
-    let app = admin_router(state);
-
-    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind, port)).await?;
-    axum::serve(listener, app).await?;
-    Ok(())
+    admin_router(state)
 }
