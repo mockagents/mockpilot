@@ -18,14 +18,15 @@ fn regex_cache() -> &'static Mutex<HashMap<String, Arc<Regex>>> {
 /// Compile `pattern`, returning a cached `Arc<Regex>` so each distinct pattern
 /// is compiled at most once for the lifetime of the process.
 pub(crate) fn cached_regex(pattern: &str) -> Result<Arc<Regex>, regex::Error> {
-    if let Some(re) = regex_cache().lock().unwrap().get(pattern) {
+    // Recover from a poisoned mutex (a panic in another thread) instead of
+    // cascading the panic to every caller — MP-037. A single lock acquisition
+    // also closes the compile-twice race from the old check-then-insert — MP-022.
+    let mut cache = regex_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = cache.get(pattern) {
         return Ok(re.clone());
     }
     let re = Arc::new(Regex::new(pattern)?);
-    regex_cache()
-        .lock()
-        .unwrap()
-        .insert(pattern.to_string(), re.clone());
+    cache.insert(pattern.to_string(), re.clone());
     Ok(re)
 }
 
