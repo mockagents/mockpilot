@@ -1,9 +1,17 @@
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use std::sync::Arc;
 
 use crate::routes::AdminState;
+
+/// Query params for the destructive `/reset` endpoint.
+#[derive(serde::Deserialize)]
+pub struct ResetQuery {
+    /// Must be `true` to actually perform the reset.
+    #[serde(default)]
+    pub confirm: bool,
+}
 
 #[derive(serde::Serialize)]
 pub struct HealthResponse {
@@ -31,7 +39,13 @@ pub async fn version() -> Json<VersionResponse> {
 
 pub async fn reset_all(
     State(state): State<Arc<AdminState>>,
+    Query(query): Query<ResetQuery>,
 ) -> Result<StatusCode, StatusCode> {
+    // Guard this destructive endpoint behind an explicit confirmation so a stray
+    // POST (or CSRF) can't wipe all data (MP-009). Require `?confirm=true`.
+    if !query.confirm {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     state
         .storage
         .stubs

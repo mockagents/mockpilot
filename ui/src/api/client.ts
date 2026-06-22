@@ -107,5 +107,6 @@ export async function getHealth(): Promise<{ status: string }> {
 }
 
 export async function resetAll(): Promise<void> {
-  return fetchJson('/reset', { method: 'POST' })
+  // /reset requires explicit confirmation (MP-009).
+  return fetchJson('/reset?confirm=true', { method: 'POST' })
 }

@@ -117,6 +117,15 @@ impl ResponseDefinition {
         if matches!(self.body, Some(ResponseBody::File(_))) {
             return Some("ResponseBody::File");
         }
+        // Fault injection and per-stub proxying are accepted by the data model
+        // but not applied at serve time — reject rather than silently ignore
+        // (MP-010), consistent with the unimplemented body/delay variants.
+        if self.fault.is_some() {
+            return Some("fault (fault injection)");
+        }
+        if self.proxy_base_url.is_some() {
+            return Some("proxy_base_url");
+        }
         match self.delay {
             Some(DelaySpec::LogNormal { .. }) => Some("DelaySpec::LogNormal"),
             Some(DelaySpec::ChunkedDribble { .. }) => Some("DelaySpec::ChunkedDribble"),
@@ -291,5 +300,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(lognormal.first_unsupported(), Some("DelaySpec::LogNormal"));
+
+        let fault = ResponseDefinition {
+            fault: Some(FaultType::EmptyResponse),
+            ..Default::default()
+        };
+        assert_eq!(fault.first_unsupported(), Some("fault (fault injection)"));
+
+        let proxy = ResponseDefinition {
+            proxy_base_url: Some("http://example.com".into()),
+            ..Default::default()
+        };
+        assert_eq!(proxy.first_unsupported(), Some("proxy_base_url"));
     }
 }
