@@ -85,8 +85,12 @@ empty body):
 
 - Unimplemented match patterns: `EqualToXml`, `MatchesXPath`, `Before`, `After`,
   `EqualToDateTime`, `MatchesJsonSchema`.
-- Unimplemented response features: `ResponseBody::File`, and the
-  `LogNormal` / `ChunkedDribble` delay types.
+- Unimplemented response features: `ResponseBody::File`, the
+  `LogNormal` / `ChunkedDribble` delay types, `fault` injection, and
+  per-stub `proxy_base_url`.
+
+`POST /reset` is destructive and requires explicit confirmation — it returns
+`400` unless called with `?confirm=true`.
 
 ## CORS
 
