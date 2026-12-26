@@ -36,11 +36,7 @@ impl SseHandler {
         let stubs = storage.sse_stubs.find_by_url(path).await.ok()?;
         let stub = stubs.into_iter().next()?;
 
-        tracing::info!(
-            "SSE stub matched: id={}, url={}",
-            stub.id,
-            stub.url_pattern
-        );
+        tracing::info!("SSE stub matched: id={}, url={}", stub.id, stub.url_pattern);
 
         let stream = create_sse_stream(stub);
         let sse = Sse::new(stream).keep_alive(KeepAlive::default());
@@ -49,10 +45,13 @@ impl SseHandler {
 }
 
 /// Create an SSE stream from a stub definition.
-fn create_sse_stream(
-    stub: SseStub,
-) -> impl Stream<Item = Result<Event, Infallible>> {
+fn create_sse_stream(stub: SseStub) -> impl Stream<Item = Result<Event, Infallible>> {
     futures_util::stream::unfold(SseStreamState::new(stub), |mut state| async move {
+        // Defensive guard for legacy/persisted empty repeating stubs. There is
+        // no event to repeat, so end the body instead of indexing events[0].
+        if state.stub.events.is_empty() {
+            return None;
+        }
         // Check if we have more events to send
         if state.index >= state.stub.events.len() {
             if state.stub.repeat {
@@ -67,6 +66,11 @@ fn create_sse_stream(
         // Apply delay before sending
         if sse_event.delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(sse_event.delay_ms)).await;
+        } else {
+            // An always-ready repeating stream can monopolize the executor.
+            // Yield so other requests and cancellation can make progress, even
+            // when the consumer reads faster than network backpressure applies.
+            tokio::task::yield_now().await;
         }
 
         // Build the SSE Event
@@ -247,5 +251,145 @@ mod tests {
 
         let result = SseHandler::try_handle(&storage, &uri, &headers).await;
         assert!(result.is_some());
+    }
+
+    async fn response_for_stub(stub: SseStub) -> axum::response::Response {
+        let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
+        let uri = stub.url_pattern.parse().unwrap();
+        storage.sse_stubs.insert(&stub).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+        SseHandler::try_handle(&storage, &uri, &headers)
+            .await
+            .expect("stored SSE stub should match")
+    }
+
+    #[tokio::test]
+    async fn empty_stored_streams_end_without_panicking() {
+        // Bypass admin validation to cover definitions saved by older versions.
+        for repeat in [false, true] {
+            let mut stub = SseStub::new("/empty".into());
+            stub.repeat = repeat;
+            let response = response_for_stub(stub).await;
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let body = tokio::time::timeout(
+                Duration::from_secs(1),
+                axum::body::to_bytes(response.into_body(), 1024),
+            )
+            .await
+            .expect("empty SSE stream should finish")
+            .unwrap();
+            assert!(body.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn finite_handler_body_preserves_wire_events_and_closes() {
+        let mut stub = SseStub::new("/finite".into());
+        stub.events = vec![
+            SseEvent {
+                event_type: Some("update".into()),
+                data: "first\nsecond".into(),
+                id: Some("1".into()),
+                delay_ms: 0,
+            },
+            SseEvent {
+                event_type: None,
+                data: "last".into(),
+                id: None,
+                delay_ms: 0,
+            },
+        ];
+        let response = response_for_stub(stub).await;
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        let body = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), 4096),
+        )
+        .await
+        .expect("non-repeating body should finish")
+        .unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        let frames: Vec<_> = text.split("\n\n").filter(|s| !s.is_empty()).collect();
+        assert_eq!(frames.len(), 2);
+        assert!(frames[0].contains("event: update\n"));
+        assert!(frames[0].contains("id: 1"));
+        assert!(frames[0].contains("data: first\ndata: second"));
+        assert_eq!(frames[1], "data: last");
+    }
+
+    #[tokio::test]
+    async fn zero_delay_repeat_allows_other_work_to_progress() {
+        use futures_util::StreamExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut stub = SseStub::new("/repeat-fairly".into());
+        stub.repeat = true;
+        stub.events.push(SseEvent {
+            event_type: None,
+            data: "tick".into(),
+            id: None,
+            delay_ms: 0,
+        });
+        let response = response_for_stub(stub).await;
+        let progressed = AtomicBool::new(false);
+        let reader = async {
+            let mut stream = response.into_body().into_data_stream();
+            // Bounded so the regression fails rather than hanging the runtime
+            // if a future change removes cooperative scheduling.
+            for _ in 0..1000 {
+                stream.next().await.expect("repeating body ended").unwrap();
+                if progressed.load(Ordering::SeqCst) {
+                    return true;
+                }
+            }
+            false
+        };
+        let other_work = async {
+            tokio::task::yield_now().await;
+            progressed.store(true, Ordering::SeqCst);
+        };
+        let (was_fair, ()) = tokio::join!(reader, other_work);
+        assert!(was_fair, "a hot SSE stream starved other work");
+    }
+
+    #[tokio::test]
+    async fn streaming_body_can_be_cancelled_during_a_delay() {
+        use futures_util::StreamExt;
+        let mut stub = SseStub::new("/cancel".into());
+        stub.repeat = true;
+        stub.events = vec![
+            SseEvent {
+                event_type: None,
+                data: "ready".into(),
+                id: None,
+                delay_ms: 0,
+            },
+            SseEvent {
+                event_type: None,
+                data: "later".into(),
+                id: None,
+                delay_ms: 60_000,
+            },
+        ];
+        let response = response_for_stub(stub).await;
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let reader = tokio::spawn(async move {
+            let mut stream = response.into_body().into_data_stream();
+            stream.next().await.unwrap().unwrap();
+            ready_tx.send(()).unwrap();
+            while let Some(chunk) = stream.next().await {
+                chunk.unwrap();
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(1), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        reader.abort();
+        let outcome = tokio::time::timeout(Duration::from_secs(1), reader)
+            .await
+            .expect("stream cancellation must not wait for its delay");
+        assert!(outcome.unwrap_err().is_cancelled());
     }
 }

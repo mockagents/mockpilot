@@ -87,7 +87,13 @@ impl StubGenerator {
 
         let request = RequestPattern {
             method: Some(method.parse().unwrap_or(HttpMethod::Any)),
-            url: UrlPattern::UrlPath(path.to_string()),
+            // OpenAPI paths with parameters must use the dynamic router, not
+            // the literal-path index (e.g. /users/{id} must match /users/42).
+            url: if path.contains('{') {
+                UrlPattern::UrlPathTemplate(path.to_string())
+            } else {
+                UrlPattern::UrlPath(path.to_string())
+            },
             headers: HashMap::new(),
             query_params: HashMap::new(),
             cookies: HashMap::new(),
@@ -114,9 +120,11 @@ impl StubGenerator {
     fn find_success_response(operation: &Operation) -> Option<(u16, &ReferenceOr<Response>)> {
         // Look for 200, 201, or first 2xx response
         for code in &["200", "201", "202", "204"] {
-            if let Some(resp) = operation.responses.responses.get(&StatusCode::Code(
-                code.parse().unwrap(),
-            )) {
+            if let Some(resp) = operation
+                .responses
+                .responses
+                .get(&StatusCode::Code(code.parse().unwrap()))
+            {
                 return Some((code.parse().unwrap(), resp));
             }
         }
@@ -407,7 +415,10 @@ mod tests {
         assert_eq!(stubs.len(), 3);
 
         // Check first stub (GET /pets)
-        let get_pets = stubs.iter().find(|s| s.name.as_deref() == Some("listPets")).unwrap();
+        let get_pets = stubs
+            .iter()
+            .find(|s| s.name.as_deref() == Some("listPets"))
+            .unwrap();
         assert_eq!(get_pets.response.status, 200);
         assert!(get_pets.response.body.is_some());
 
@@ -427,11 +438,17 @@ mod tests {
         }
 
         // Check POST stub
-        let create_pet = stubs.iter().find(|s| s.name.as_deref() == Some("createPet")).unwrap();
+        let create_pet = stubs
+            .iter()
+            .find(|s| s.name.as_deref() == Some("createPet"))
+            .unwrap();
         assert_eq!(create_pet.response.status, 201);
 
         // Check GET /pets/{petId} stub
-        let get_pet = stubs.iter().find(|s| s.name.as_deref() == Some("getPet")).unwrap();
+        let get_pet = stubs
+            .iter()
+            .find(|s| s.name.as_deref() == Some("getPet"))
+            .unwrap();
         if let Some(ResponseBody::Json(body)) = &get_pet.response.body {
             // Email should look like an email
             let email = body["email"].as_str().unwrap();
@@ -551,7 +568,11 @@ mod tests {
         let api = OpenApiParser::parse(spec).unwrap();
         let stubs = StubGenerator::generate(&api);
 
-        assert!(stubs.len() >= 3, "Expected at least 3 stubs, got {}", stubs.len());
+        assert!(
+            stubs.len() >= 3,
+            "Expected at least 3 stubs, got {}",
+            stubs.len()
+        );
         let names: Vec<_> = stubs.iter().filter_map(|s| s.name.as_deref()).collect();
         assert!(names.contains(&"listUsers"));
         assert!(names.contains(&"createUser"));
@@ -596,11 +617,21 @@ mod tests {
 
         assert_eq!(stubs.len(), 1);
         let stub = &stubs[0];
-        // The URL pattern should contain the path parameter placeholder
-        match &stub.request.url {
-            UrlPattern::UrlPath(path) => assert!(path.contains("{id}"), "Path should contain {{id}}, got: {}", path),
-            other => panic!("Expected UrlPath pattern, got: {:?}", other),
-        }
+        // Exercise the same candidate lookup and matcher used when serving.
+        let mut router = mockpilot_core::matching::StubRouter::new();
+        router.rebuild(&stubs);
+        let request = mockpilot_core::matching::request_matcher::IncomingRequest {
+            method: HttpMethod::Get,
+            url: "/users/42?expand=posts".to_string(),
+            headers: HashMap::new(),
+            query_params: HashMap::new(),
+            cookies: HashMap::new(),
+            body: None,
+        };
+        assert_eq!(router.find_candidates(&request), vec![stub.id]);
+        assert!(stub.request.match_request(&request).is_exact);
+        assert!(!stub.request.url.matches("/users/42/posts").is_exact);
+        assert!(!stub.request.url.matches("/accounts/42").is_exact);
     }
 
     #[test]
@@ -676,10 +707,16 @@ mod tests {
         let api = OpenApiParser::parse(spec).unwrap();
         let stubs = StubGenerator::generate(&api);
 
-        let create_stub = stubs.iter().find(|s| s.name.as_deref() == Some("createItem")).unwrap();
+        let create_stub = stubs
+            .iter()
+            .find(|s| s.name.as_deref() == Some("createItem"))
+            .unwrap();
         assert_eq!(create_stub.response.status, 201);
 
-        let async_stub = stubs.iter().find(|s| s.name.as_deref() == Some("asyncJob")).unwrap();
+        let async_stub = stubs
+            .iter()
+            .find(|s| s.name.as_deref() == Some("asyncJob"))
+            .unwrap();
         assert_eq!(async_stub.response.status, 202);
     }
 
@@ -714,7 +751,10 @@ mod tests {
         // When there is a JSON body, the generator should set Content-Type header
         let headers = &stubs[0].response.headers;
         assert!(headers.contains_key("Content-Type"));
-        assert_eq!(headers["Content-Type"], vec!["application/json".to_string()]);
+        assert_eq!(
+            headers["Content-Type"],
+            vec!["application/json".to_string()]
+        );
     }
 
     #[test]
@@ -814,7 +854,10 @@ mod tests {
             assert!(body.get("username").is_some());
             let address = body.get("address").expect("Expected 'address' field");
             assert!(address.is_object(), "address should be a nested object");
-            assert!(address.get("street").is_some(), "address should have 'street'");
+            assert!(
+                address.get("street").is_some(),
+                "address should have 'street'"
+            );
             assert!(address.get("city").is_some(), "address should have 'city'");
             assert!(address.get("zip").is_some(), "address should have 'zip'");
         } else {
@@ -893,7 +936,11 @@ mod tests {
 
         let api = OpenApiParser::parse(spec).unwrap();
         let stubs = StubGenerator::generate(&api);
-        assert!(stubs.is_empty(), "Expected no stubs from empty paths, got {}", stubs.len());
+        assert!(
+            stubs.is_empty(),
+            "Expected no stubs from empty paths, got {}",
+            stubs.len()
+        );
     }
 
     #[test]

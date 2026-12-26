@@ -23,24 +23,25 @@ Each event can have:
 curl -X POST http://localhost:8081/sse/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "name": "Stock price stream",
     "urlPattern": "/api/stocks/stream",
     "events": [
       {
         "eventType": "price-update",
-        "data": "{"symbol": "AAPL", "price": 150.25}",
+        "data": "{\"symbol\": \"AAPL\", \"price\": 150.25}",
         "id": "1",
         "delayMs": 1000
       },
       {
         "eventType": "price-update",
-        "data": "{"symbol": "AAPL", "price": 151.00}",
+        "data": "{\"symbol\": \"AAPL\", \"price\": 151.00}",
         "id": "2",
         "delayMs": 2000
       },
       {
         "eventType": "price-update",
-        "data": "{"symbol": "AAPL", "price": 149.75}",
+        "data": "{\"symbol\": \"AAPL\", \"price\": 149.75}",
         "id": "3",
         "delayMs": 1500
       }
@@ -53,6 +54,7 @@ curl -X POST http://localhost:8081/sse/stubs \
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
+| `id` | UUID string | Yes | -- | Use the nil UUID above to request a generated ID |
 | `name` | string | No | null | Human-readable name |
 | `urlPattern` | string | Yes | -- | URL path to match |
 | `events` | array | Yes | -- | Ordered list of events to stream |
@@ -71,7 +73,11 @@ curl -X POST http://localhost:8081/sse/stubs \
 
 When `repeat` is `true`, the event sequence loops indefinitely. After the last event is sent, the sequence starts again from the first event. This is useful for simulating continuous data streams.
 
-When `repeat` is `false` (the default), the event sequence is sent once and the connection remains open (but idle).
+When `repeat` is `false` (the default), the event sequence is sent once and the response body ends. An empty finite sequence ends immediately. Browser `EventSource` clients may reconnect after the stream ends; call `source.close()` if your test should consume it only once.
+
+A repeating stub must contain at least one event. `POST /sse/stubs` returns `422` with a JSON error for `repeat: true` and an empty `events` list. Legacy empty repeating definitions already in storage end safely when requested.
+
+An event may use `delayMs: 0`. Zero-delay streams yield between events so other requests and cancellation can run; this does not impose a rate limit. Use a positive delay to model paced streams. Dropping or cancelling the stream releases pending delays.
 
 ## Admin API
 

@@ -178,3 +178,9 @@ Each User object would contain generated data like:
   "age": 28
 }
 ```
+
+## Path parameters
+
+Imported paths such as `/users/{id}` use template matching, so a request to `/users/42` matches the generated stub. Multiple whole-segment parameters, such as `/users/{id}/posts/{postId}`, are supported. Static paths stay exact matches, and extra path segments do not match.
+
+This establishes path routing only. Import does not yet enforce parameter schemas or generate query/header match constraints. OpenAPI schema constraints and composite forms also need further conformance work; review generated stubs before relying on strict contract validation.

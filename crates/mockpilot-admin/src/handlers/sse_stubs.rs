@@ -5,6 +5,7 @@ use mockpilot_core::stub::sse::SseStub;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::error::ApiError;
 use crate::routes::AdminState;
 
 #[derive(serde::Serialize)]
@@ -29,7 +30,12 @@ pub async fn list_sse_stubs(
 pub async fn create_sse_stub(
     State(state): State<Arc<AdminState>>,
     Json(mut stub): Json<SseStub>,
-) -> Result<(StatusCode, Json<SseStub>), StatusCode> {
+) -> Result<(StatusCode, Json<SseStub>), ApiError> {
+    if stub.repeat && stub.events.is_empty() {
+        return Err(ApiError::unprocessable(
+            "events must contain at least one event when repeat is true",
+        ));
+    }
     if stub.id == Uuid::nil() {
         stub.id = Uuid::new_v4();
     }
@@ -39,7 +45,7 @@ pub async fn create_sse_stub(
         .sse_stubs
         .insert(&stub)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     // Publish event
     let event = serde_json::json!({
@@ -118,5 +124,71 @@ mod tests {
         assert_eq!(parsed["total"], 1);
         assert_eq!(parsed["stubs"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["stubs"][0]["urlPattern"], "/events");
+    }
+
+    #[tokio::test]
+    async fn create_route_rejects_empty_repeat_before_storage_or_event_publication() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use mockpilot_core::matching::StubRouter;
+        use mockpilot_core::recording::{RecordingProcessor, RecordingState};
+        use tokio::sync::{broadcast, RwLock};
+        use tower::ServiceExt;
+
+        let storage = Arc::new(mockpilot_storage::memory::create_memory_storage());
+        let (event_tx, mut events) = broadcast::channel(16);
+        let state = Arc::new(AdminState {
+            storage: storage.clone(),
+            router: Arc::new(RwLock::new(StubRouter::new())),
+            recording_state: Arc::new(RwLock::new(RecordingState::stopped())),
+            recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
+            event_tx,
+            plugin_registry: Arc::new(RwLock::new(mockpilot_plugin::PluginRegistry::new(
+                "plugins",
+            ))),
+            admin_api_key: None,
+            admin_allowed_origins: vec![],
+        });
+        let app = crate::routes::admin_router(state);
+        let mut stub = SseStub::new("/events".into());
+        stub.repeat = true;
+        let request = |stub: &SseStub| {
+            Request::builder()
+                .method("POST")
+                .uri("/sse/stubs")
+                .header("Content-Type", "application/json")
+                .body(Body::from(serde_json::to_vec(stub).unwrap()))
+                .unwrap()
+        };
+        let response = app.clone().oneshot(request(&stub)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(error["error"]
+            .as_str()
+            .unwrap()
+            .contains("at least one event"));
+        assert!(storage.sse_stubs.get_all().await.unwrap().is_empty());
+        assert!(matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+
+        // Empty finite streams remain valid; repeating streams require an event.
+        stub.repeat = false;
+        let response = app.clone().oneshot(request(&stub)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert!(storage.sse_stubs.get(&stub.id).await.unwrap().is_some());
+        stub.id = Uuid::new_v4();
+        stub.repeat = true;
+        stub.events.push(SseEvent {
+            event_type: None,
+            data: "tick".into(),
+            id: None,
+            delay_ms: 0,
+        });
+        let response = app.oneshot(request(&stub)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(storage.sse_stubs.get_all().await.unwrap().len(), 2);
     }
 }
