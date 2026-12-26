@@ -288,8 +288,32 @@ fn normalized_levenshtein(a: &str, b: &str) -> f64 {
         return 0.0;
     }
 
-    let a_bytes = a.as_bytes();
-    let b_bytes = b.as_bytes();
+    // Equal prefixes and suffixes cannot change unit-cost edit distance.
+    // Remove them before the quadratic DP so a small edit in a large body
+    // does not require comparing every byte in the shared surrounding text.
+    // Keep byte slices (and the original byte-length denominator) to preserve
+    // the existing distance semantics, including for UTF-8 strings.
+    let prefix_len = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    let a_bytes = &a.as_bytes()[prefix_len..];
+    let b_bytes = &b.as_bytes()[prefix_len..];
+    let suffix_len = a_bytes
+        .iter()
+        .rev()
+        .zip(b_bytes.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let a_bytes = &a_bytes[..a_bytes.len() - suffix_len];
+    let b_bytes = &b_bytes[..b_bytes.len() - suffix_len];
+
+    // Edit distance is symmetric. Allocate rows for the shorter remainder.
+    let (a_bytes, b_bytes) = if a_bytes.len() >= b_bytes.len() {
+        (a_bytes, b_bytes)
+    } else {
+        (b_bytes, a_bytes)
+    };
+    if b_bytes.is_empty() {
+        return a_bytes.len() as f64 / max_len as f64;
+    }
     let mut prev = (0..=b_bytes.len()).collect::<Vec<_>>();
     let mut curr = vec![0; b_bytes.len() + 1];
 
@@ -651,7 +675,82 @@ mod tests {
         let pattern = StringPattern::EqualTo(long.clone());
         assert!(pattern.matches(Some(&long)).is_exact);
         let different = "a".repeat(99_999) + "b";
-        assert!(!pattern.matches(Some(&different)).is_exact);
+        let result = pattern.matches(Some(&different));
+        assert!(!result.is_exact);
+        assert_eq!(result.distance, 1.0 / 100_000.0);
+    }
+
+    #[test]
+    fn normalized_distance_preserves_large_shared_affixes() {
+        let prefix = "a".repeat(50_000);
+        let suffix = "b".repeat(50_000);
+        let original = format!("{prefix}x{suffix}");
+        let substituted = format!("{prefix}y{suffix}");
+        let inserted = format!("{prefix}xy{suffix}");
+        let deleted = format!("{prefix}{suffix}");
+        for (other, length) in [
+            (&substituted, 100_001),
+            (&inserted, 100_002),
+            (&deleted, 100_001),
+        ] {
+            assert_eq!(
+                normalized_levenshtein(&original, other),
+                1.0 / length as f64
+            );
+            assert_eq!(
+                normalized_levenshtein(other, &original),
+                1.0 / length as f64
+            );
+        }
+    }
+
+    #[test]
+    fn normalized_distance_matches_full_matrix_reference() {
+        // An untrimmed full matrix checks that shared/repeated affixes and
+        // partial UTF-8 byte prefixes keep the same distance as before.
+        fn reference(a: &str, b: &str) -> f64 {
+            let denominator = a.len().max(b.len());
+            if denominator == 0 {
+                return 0.0;
+            }
+            let mut matrix = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for (index, row) in matrix.iter_mut().enumerate() {
+                row[0] = index;
+            }
+            for (index, cell) in matrix[0].iter_mut().enumerate() {
+                *cell = index;
+            }
+            for (i, left) in a.bytes().enumerate() {
+                for (j, right) in b.bytes().enumerate() {
+                    matrix[i + 1][j + 1] = (matrix[i][j + 1] + 1)
+                        .min(matrix[i + 1][j] + 1)
+                        .min(matrix[i][j] + usize::from(left != right));
+                }
+            }
+            matrix[a.len()][b.len()] as f64 / denominator as f64
+        }
+
+        let mut inputs = vec![String::new()];
+        let mut level = vec![String::new()];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for prefix in &level {
+                for character in ['a', 'b', '\u{e9}', '\u{ea}'] {
+                    next.push(format!("{prefix}{character}"));
+                }
+            }
+            inputs.extend(next.iter().cloned());
+            level = next;
+        }
+        for left in &inputs {
+            for right in &inputs {
+                assert_eq!(
+                    normalized_levenshtein(left, right),
+                    reference(left, right),
+                    "{left:?} vs {right:?}"
+                );
+            }
+        }
     }
 
     #[test]
