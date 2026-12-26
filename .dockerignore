@@ -1,4 +1,13 @@
-target/
-ui/node_modules/
+**/target/
+**/node_modules/
+**/__pycache__/
+**/*.egg-info/
 .git/
-*.md
+.agents/
+.codex/
+.aws/
+.claude/
+local_docs/
+*.db
+*.db-shm
+*.db-wal

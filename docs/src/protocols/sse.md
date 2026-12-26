@@ -125,10 +125,10 @@ source.onerror = (event) => {
 };
 ```
 
-Or using curl:
+The server requires `Accept: text/event-stream`. Browser `EventSource` sets this header automatically. For curl, include it explicitly:
 
 ```bash
-curl -N http://localhost:8080/api/stocks/stream
+curl -N -H 'Accept: text/event-stream' http://localhost:8080/api/stocks/stream
 ```
 
 Output:
