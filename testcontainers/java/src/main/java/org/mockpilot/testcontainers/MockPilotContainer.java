@@ -59,6 +59,7 @@ public class MockPilotContainer extends GenericContainer<MockPilotContainer> {
     public MockPilotContainer(DockerImageName dockerImageName) {
         super(dockerImageName);
         withExposedPorts(MOCK_PORT, ADMIN_PORT);
+        withEnv("MOCKPILOT_ADMIN_BIND", "0.0.0.0");
         waitingFor(Wait.forHttp("/health")
                 .forPort(ADMIN_PORT)
                 .forStatusCode(200)

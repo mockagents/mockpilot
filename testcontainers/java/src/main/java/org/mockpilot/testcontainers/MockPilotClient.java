@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * HTTP client for the MockPilot admin API.
@@ -26,6 +27,7 @@ public class MockPilotClient {
     private static final MediaType YAML = MediaType.get("application/x-yaml; charset=utf-8");
 
     private final String baseUrl;
+    private final String apiKey;
     private final OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
 
@@ -35,6 +37,11 @@ public class MockPilotClient {
      * @param adminUrl the MockPilot admin URL (e.g. {@code http://localhost:8081})
      */
     public MockPilotClient(String adminUrl) {
+        this(adminUrl, null);
+    }
+
+    public MockPilotClient(String adminUrl, String apiKey) {
+        this.apiKey = apiKey;
         this.baseUrl = adminUrl.endsWith("/") ? adminUrl.substring(0, adminUrl.length() - 1) : adminUrl;
         this.httpClient = new OkHttpClient.Builder()
                 .connectTimeout(Duration.ofSeconds(5))
@@ -110,7 +117,7 @@ public class MockPilotClient {
         for (StubMapping s : stubs) {
             bodies.add(s.toRequestBody());
         }
-        return post("/stubs/batch", toJson(bodies));
+        return post("/stubs/batch", toJson(Map.of("stubs", bodies)));
     }
 
     /**
@@ -120,7 +127,7 @@ public class MockPilotClient {
      * @throws MockPilotClientException on failure
      */
     public void batchDeleteStubs(List<String> ids) {
-        post("/stubs/batch/delete", toJson(ids));
+        post("/stubs/batch/delete", toJson(Map.of("ids", ids)));
     }
 
     // ---- Journal ----
@@ -206,9 +213,7 @@ public class MockPilotClient {
      * @throws MockPilotClientException on failure
      */
     public String importOpenApi(String spec) {
-        String trimmed = spec.trim();
-        MediaType mediaType = trimmed.startsWith("{") ? JSON : YAML;
-        return postRaw("/openapi/import", spec, mediaType);
+        return post("/openapi/import", toJson(Map.of("spec", spec)));
     }
 
     // ---- System ----
@@ -280,6 +285,9 @@ public class MockPilotClient {
     }
 
     private String execute(Request request) {
+        if (apiKey != null && !apiKey.isEmpty()) {
+            request = request.newBuilder().header("X-API-Key", apiKey).build();
+        }
         try (Response response = httpClient.newCall(request).execute()) {
             String responseBody = response.body() != null ? response.body().string() : "";
             if (!response.isSuccessful()) {

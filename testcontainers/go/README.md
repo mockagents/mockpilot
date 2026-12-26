@@ -291,3 +291,7 @@ Use `container.GetMockURL()` and `container.GetAdminURL()` to get the mapped URL
 - Go 1.22+
 - Docker
 - testcontainers-go 0.34+
+
+## Wire compatibility and validation
+
+See [the shared conformance instructions](../CONFORMANCE.md) for native payload compatibility, unit/wire tests, and tests against a disposable server using `MOCKPILOT_ADMIN_URL` and `MOCKPILOT_MOCK_URL`.

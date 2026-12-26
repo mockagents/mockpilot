@@ -1,3 +1,4 @@
+import { normalizeStub } from "./wire";
 import {
   GenericContainer,
   StartedTestContainer,
@@ -56,6 +57,7 @@ export class MockPilotContainer {
 
     const container = await new GenericContainer(`${image}:${tag}`)
       .withExposedPorts(MOCK_PORT, ADMIN_PORT)
+      .withEnvironment({ MOCKPILOT_ADMIN_BIND: "0.0.0.0" })
       .withWaitStrategy(
         Wait.forHttp("/health", ADMIN_PORT).withStartupTimeout(startupTimeoutMs)
       )
@@ -130,7 +132,7 @@ export class MockPilotContainer {
 export class MockPilotClient {
   private baseUrl: string;
 
-  constructor(adminUrl: string) {
+  constructor(adminUrl: string, private readonly apiKey?: string) {
     this.baseUrl = adminUrl.endsWith("/")
       ? adminUrl.slice(0, -1)
       : adminUrl;
@@ -142,7 +144,7 @@ export class MockPilotClient {
    * Registers a stub mapping. Returns the stub ID.
    */
   async stubFor(stub: StubMapping): Promise<string> {
-    const res = await this.post<StubCreatedResponse>("/stubs", stub);
+    const res = await this.post<StubCreatedResponse>("/stubs", normalizeStub(stub));
     return res.id ?? JSON.stringify(res);
   }
 
@@ -163,12 +165,12 @@ export class MockPilotClient {
 
   /** Creates multiple stubs in a batch. */
   async batchCreateStubs(stubs: StubMapping[]): Promise<unknown> {
-    return this.post("/stubs/batch", stubs);
+    return this.post("/stubs/batch", { stubs: stubs.map(normalizeStub) });
   }
 
   /** Deletes multiple stubs by ID. */
   async batchDeleteStubs(ids: string[]): Promise<void> {
-    await this.post("/stubs/batch/delete", ids);
+    await this.post("/stubs/batch/delete", { ids });
   }
 
   // ---- Journal ----
@@ -214,11 +216,7 @@ export class MockPilotClient {
 
   /** Imports an OpenAPI spec to auto-generate stubs. */
   async importOpenApi(spec: string): Promise<void> {
-    const trimmed = spec.trim();
-    const contentType = trimmed.startsWith("{")
-      ? "application/json"
-      : "application/x-yaml";
-    await this.postRaw("/openapi/import", spec, contentType);
+    await this.post("/openapi/import", { spec });
   }
 
   // ---- System ----
@@ -241,8 +239,12 @@ export class MockPilotClient {
 
   // ---- Internal HTTP helpers ----
 
+  private authHeaders(): Record<string, string> {
+    return this.apiKey ? { "X-API-Key": this.apiKey } : {};
+  }
+
   private async get(path: string): Promise<unknown> {
-    const res = await fetch(`${this.baseUrl}${path}`);
+    const res = await fetch(`${this.baseUrl}${path}`, { headers: this.authHeaders() });
     if (!res.ok) {
       const body = await res.text();
       throw new Error(
@@ -260,7 +262,7 @@ export class MockPilotClient {
   private async post<T = unknown>(path: string, data: unknown): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { ...this.authHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify(data),
     });
     if (!res.ok) {
@@ -284,7 +286,7 @@ export class MockPilotClient {
   ): Promise<void> {
     const res = await fetch(`${this.baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": contentType },
+      headers: { ...this.authHeaders(), "Content-Type": contentType },
       body: content,
     });
     if (!res.ok) {
@@ -296,7 +298,7 @@ export class MockPilotClient {
   }
 
   private async doDelete(path: string): Promise<void> {
-    const res = await fetch(`${this.baseUrl}${path}`, { method: "DELETE" });
+    const res = await fetch(`${this.baseUrl}${path}`, { method: "DELETE", headers: this.authHeaders() });
     if (!res.ok) {
       const body = await res.text();
       throw new Error(

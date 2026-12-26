@@ -7,6 +7,8 @@ from urllib.parse import quote
 
 import requests
 
+from .wire import normalize_stub
+
 
 class MockPilotError(Exception):
     """Raised when the MockPilot admin API returns an error."""
@@ -31,10 +33,12 @@ class MockPilotClient:
         timeout: Request timeout in seconds (default 10).
     """
 
-    def __init__(self, admin_url: str, timeout: int = 10) -> None:
+    def __init__(self, admin_url: str, timeout: int = 10, *, api_key: Optional[str] = None) -> None:
         self._base_url = admin_url.rstrip("/")
         self._timeout = timeout
         self._session = requests.Session()
+        if api_key:
+            self._session.headers["X-API-Key"] = api_key
 
     # ---- Stubs ----
 
@@ -47,7 +51,7 @@ class MockPilotClient:
         Returns:
             The stub ID assigned by MockPilot.
         """
-        data = self._post("/stubs", json=stub)
+        data = self._post("/stubs", json=normalize_stub(stub))
         if isinstance(data, dict) and "id" in data:
             return data["id"]
         return str(data)
@@ -66,11 +70,11 @@ class MockPilotClient:
 
     def batch_create_stubs(self, stubs: list[dict[str, Any]]) -> Any:
         """Create multiple stubs in a single batch."""
-        return self._post("/stubs/batch", json=stubs)
+        return self._post("/stubs/batch", json={"stubs": [normalize_stub(stub) for stub in stubs]})
 
     def batch_delete_stubs(self, ids: list[str]) -> None:
         """Delete multiple stubs by ID in a single batch."""
-        self._post("/stubs/batch/delete", json=ids)
+        self._post("/stubs/batch/delete", json={"ids": ids})
 
     # ---- Journal ----
 
@@ -115,11 +119,7 @@ class MockPilotClient:
         Returns:
             The response from the import endpoint.
         """
-        trimmed = spec.strip()
-        content_type = (
-            "application/json" if trimmed.startswith("{") else "application/x-yaml"
-        )
-        return self._post_raw("/openapi/import", data=spec, content_type=content_type)
+        return self._post("/openapi/import", json={"spec": spec})
 
     # ---- System ----
 

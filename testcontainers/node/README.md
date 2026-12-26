@@ -221,3 +221,7 @@ Use `container.getMockUrl()` and `container.getAdminUrl()` to get the mapped URL
 - Node.js 18+
 - Docker
 - testcontainers 10.16+
+
+## Wire compatibility and validation
+
+See [the shared conformance instructions](../CONFORMANCE.md) for native payload compatibility, unit/wire tests, and tests against a disposable server using `MOCKPILOT_ADMIN_URL` and `MOCKPILOT_MOCK_URL`.

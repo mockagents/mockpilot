@@ -52,6 +52,7 @@ class MockPilotContainer(DockerContainer):
         self.with_exposed_ports(mock_port, admin_port)
         self.with_env("MOCKPILOT_PORT", str(mock_port))
         self.with_env("MOCKPILOT_ADMIN_PORT", str(admin_port))
+        self.with_env("MOCKPILOT_ADMIN_BIND", "0.0.0.0")
         self.with_env("MOCKPILOT_STORAGE_BACKEND", storage_backend)
 
     def start(self) -> MockPilotContainer:

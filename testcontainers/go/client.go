@@ -14,32 +14,35 @@ import (
 
 // StringMatcher defines a pattern matcher for request matching.
 type StringMatcher struct {
-	EqualTo          string `json:"equalTo,omitempty"`
-	Matches          string `json:"matches,omitempty"`
-	Contains         string `json:"contains,omitempty"`
-	EqualToJSON      string `json:"equalToJson,omitempty"`
-	MatchesJSONPath  string `json:"matchesJsonPath,omitempty"`
+	Type            string      `json:"type,omitempty"`
+	Value           interface{} `json:"value,omitempty"`
+	EqualTo         string      `json:"equalTo,omitempty"`
+	Matches         string      `json:"matches,omitempty"`
+	Contains        string      `json:"contains,omitempty"`
+	EqualToJSON     string      `json:"equalToJson,omitempty"`
+	MatchesJSONPath string      `json:"matchesJsonPath,omitempty"`
 }
 
 // RequestPattern defines what requests a stub should match.
 type RequestPattern struct {
-	Method          string                    `json:"method,omitempty"`
-	URLPath         string                    `json:"urlPath,omitempty"`
-	URLPathPattern  string                    `json:"urlPathPattern,omitempty"`
-	URLPattern      string                    `json:"urlPattern,omitempty"`
-	Headers         map[string]StringMatcher  `json:"headers,omitempty"`
-	QueryParameters map[string]StringMatcher  `json:"queryParameters,omitempty"`
-	BodyPatterns    []StringMatcher           `json:"bodyPatterns,omitempty"`
+	Method          string                   `json:"method,omitempty"`
+	URLPath         string                   `json:"urlPath,omitempty"`
+	URLPathPattern  string                   `json:"urlPathPattern,omitempty"`
+	URLPattern      string                   `json:"urlPattern,omitempty"`
+	Headers         map[string]StringMatcher `json:"headers,omitempty"`
+	QueryParameters map[string]StringMatcher `json:"queryParameters,omitempty"`
+	BodyPatterns    []StringMatcher          `json:"bodyPatterns,omitempty"`
 }
 
 // ResponseDefinition defines the response a stub should return.
 type ResponseDefinition struct {
-	Status                  int               `json:"status,omitempty"`
-	Body                    string            `json:"body,omitempty"`
-	BodyFileName            string            `json:"bodyFileName,omitempty"`
-	Headers                 map[string]string `json:"headers,omitempty"`
-	FixedDelayMilliseconds  int               `json:"fixedDelayMilliseconds,omitempty"`
-	Fault                   string            `json:"fault,omitempty"`
+	JSONBody               interface{}       `json:"jsonBody,omitempty"`
+	Status                 int               `json:"status,omitempty"`
+	Body                   string            `json:"body,omitempty"`
+	BodyFileName           string            `json:"bodyFileName,omitempty"`
+	Headers                map[string]string `json:"headers,omitempty"`
+	FixedDelayMilliseconds int               `json:"fixedDelayMilliseconds,omitempty"`
+	Fault                  string            `json:"fault,omitempty"`
 }
 
 // StubMapping represents a complete stub definition.
@@ -60,6 +63,7 @@ type stubCreatedResponse struct {
 
 // Client is an HTTP client for the MockPilot admin API.
 type Client struct {
+	apiKey     string
 	baseURL    string
 	httpClient *http.Client
 }
@@ -74,9 +78,16 @@ func NewClient(adminURL string) *Client {
 	}
 }
 
+// WithAPIKey configures authentication before using the client.
+func (c *Client) WithAPIKey(key string) *Client { c.apiKey = key; return c }
+
 // StubFor registers a stub mapping. Returns the assigned stub ID.
 func (c *Client) StubFor(ctx context.Context, stub StubMapping) (string, error) {
-	body, err := c.postJSON(ctx, "/stubs", stub)
+	wire, err := canonicalStub(stub)
+	if err != nil {
+		return "", err
+	}
+	body, err := c.postJSON(ctx, "/stubs", wire)
 	if err != nil {
 		return "", err
 	}
@@ -105,12 +116,23 @@ func (c *Client) DeleteStub(ctx context.Context, id string) error {
 
 // BatchCreateStubs creates multiple stubs in a single batch.
 func (c *Client) BatchCreateStubs(ctx context.Context, stubs []StubMapping) (json.RawMessage, error) {
-	return c.postJSON(ctx, "/stubs/batch", stubs)
+	wire := make([]map[string]interface{}, 0, len(stubs))
+	for _, stub := range stubs {
+		normalized, err := canonicalStub(stub)
+		if err != nil {
+			return nil, err
+		}
+		wire = append(wire, normalized)
+	}
+	return c.postJSON(ctx, "/stubs/batch", map[string]interface{}{"stubs": wire})
 }
 
 // BatchDeleteStubs deletes multiple stubs by ID.
 func (c *Client) BatchDeleteStubs(ctx context.Context, ids []string) error {
-	_, err := c.postJSON(ctx, "/stubs/batch/delete", ids)
+	if ids == nil {
+		ids = []string{}
+	}
+	_, err := c.postJSON(ctx, "/stubs/batch/delete", map[string]interface{}{"ids": ids})
 	return err
 }
 
@@ -154,12 +176,7 @@ func (c *Client) ResetScenario(ctx context.Context, name string) error {
 
 // ImportOpenAPI imports an OpenAPI spec to auto-generate stubs.
 func (c *Client) ImportOpenAPI(ctx context.Context, spec string) error {
-	trimmed := strings.TrimSpace(spec)
-	contentType := "application/x-yaml"
-	if strings.HasPrefix(trimmed, "{") {
-		contentType = "application/json"
-	}
-	_, err := c.postRaw(ctx, "/openapi/import", []byte(spec), contentType)
+	_, err := c.postJSON(ctx, "/openapi/import", map[string]interface{}{"spec": spec})
 	return err
 }
 
@@ -216,6 +233,9 @@ func (c *Client) doDelete(ctx context.Context, path string) (json.RawMessage, er
 }
 
 func (c *Client) execute(req *http.Request) (json.RawMessage, error) {
+	if c.apiKey != "" {
+		req.Header.Set("X-API-Key", c.apiKey)
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to communicate with MockPilot admin API: %w", err)

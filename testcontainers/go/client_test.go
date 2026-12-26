@@ -101,12 +101,14 @@ func TestBatchCreateStubs(t *testing.T) {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 		body, _ := io.ReadAll(r.Body)
-		var stubs []StubMapping
-		if err := json.Unmarshal(body, &stubs); err != nil {
+		var envelope struct {
+			Stubs []json.RawMessage `json:"stubs"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
 			t.Fatalf("failed to parse request body: %v", err)
 		}
-		if len(stubs) != 2 {
-			t.Fatalf("expected 2 stubs, got %d", len(stubs))
+		if len(envelope.Stubs) != 2 {
+			t.Fatalf("expected 2 stubs, got %d", len(envelope.Stubs))
 		}
 		w.WriteHeader(200)
 		w.Write([]byte(`{"created":2}`))
@@ -130,12 +132,14 @@ func TestBatchDeleteStubs(t *testing.T) {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 		body, _ := io.ReadAll(r.Body)
-		var ids []string
-		if err := json.Unmarshal(body, &ids); err != nil {
+		var envelope struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.Unmarshal(body, &envelope); err != nil {
 			t.Fatalf("failed to parse request body: %v", err)
 		}
-		if len(ids) != 2 || ids[0] != "id-1" || ids[1] != "id-2" {
-			t.Fatalf("unexpected ids: %v", ids)
+		if len(envelope.IDs) != 2 || envelope.IDs[0] != "id-1" || envelope.IDs[1] != "id-2" {
+			t.Fatalf("unexpected ids: %v", envelope.IDs)
 		}
 		w.WriteHeader(200)
 		w.Write([]byte(`{}`))
@@ -333,8 +337,8 @@ func TestImportOpenAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ImportOpenAPI YAML: %v", err)
 		}
-		if capturedContentType != "application/x-yaml" {
-			t.Fatalf("expected content-type application/x-yaml, got %q", capturedContentType)
+		if capturedContentType != "application/json" {
+			t.Fatalf("expected content-type application/json, got %q", capturedContentType)
 		}
 	})
 }
@@ -494,7 +498,7 @@ func TestStubForSendsCorrectJSON(t *testing.T) {
 		t.Fatalf("failed to parse captured body: %v", err)
 	}
 
-	requiredFields := []string{"name", "priority", "request", "response", "scenarioName", "requiredScenarioState", "newScenarioState"}
+	requiredFields := []string{"name", "priority", "request", "response", "scenario"}
 	for _, field := range requiredFields {
 		if _, ok := parsed[field]; !ok {
 			t.Errorf("missing field %q in request body", field)
@@ -506,7 +510,7 @@ func TestStubForSendsCorrectJSON(t *testing.T) {
 	if err := json.Unmarshal(parsed["request"], &req); err != nil {
 		t.Fatalf("failed to parse request field: %v", err)
 	}
-	for _, field := range []string{"method", "urlPath", "headers", "queryParameters", "bodyPatterns"} {
+	for _, field := range []string{"method", "url", "headers", "queryParams", "bodyPatterns"} {
 		if _, ok := req[field]; !ok {
 			t.Errorf("missing request field %q", field)
 		}

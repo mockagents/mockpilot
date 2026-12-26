@@ -92,6 +92,7 @@ func Start(ctx context.Context, opts ...ContainerOption) (*MockPilotContainer, e
 
 	req := testcontainers.ContainerRequest{
 		Image:        imageName,
+		Env:          map[string]string{"MOCKPILOT_ADMIN_BIND": "0.0.0.0"},
 		ExposedPorts: []string{fmt.Sprintf("%d/tcp", MockPort), fmt.Sprintf("%d/tcp", AdminPort)},
 		WaitingFor: wait.ForHTTP("/health").
 			WithPort(nat.Port(fmt.Sprintf("%d/tcp", AdminPort))).

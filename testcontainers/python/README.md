@@ -146,3 +146,7 @@ Use `get_mock_url()` and `get_admin_url()` to get the host-mapped URLs.
 - Python >= 3.9
 - Docker (running and accessible)
 - testcontainers >= 4.0
+
+## Wire compatibility and validation
+
+See [the shared conformance instructions](../CONFORMANCE.md) for native payload compatibility, unit/wire tests, and tests against a disposable server using `MOCKPILOT_ADMIN_URL` and `MOCKPILOT_MOCK_URL`.

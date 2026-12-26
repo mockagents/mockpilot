@@ -1,7 +1,11 @@
+export interface TaggedValue { type: string; value?: unknown; }
+
 /**
  * Pattern matcher for request matching.
  */
 export interface StringMatcher {
+  type?: string;
+  value?: unknown;
   equalTo?: string;
   matches?: string;
   contains?: string;
@@ -13,6 +17,10 @@ export interface StringMatcher {
  * Request pattern definition for a stub.
  */
 export interface RequestPattern {
+  url?: TaggedValue;
+  queryParams?: Record<string, StringMatcher>;
+  cookies?: Record<string, StringMatcher>;
+  pathParams?: Record<string, StringMatcher>;
   method?: string;
   urlPath?: string;
   urlPathPattern?: string;
@@ -27,19 +35,27 @@ export interface RequestPattern {
  */
 export interface ResponseDefinition {
   status?: number;
-  body?: string;
+  statusMessage?: string;
+  body?: string | TaggedValue;
+  delay?: { type: string; [key: string]: unknown };
   bodyFileName?: string;
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[]>;
   fixedDelayMilliseconds?: number;
-  fault?: string;
+  fault?: string | { RANDOM_DATA: { length: number } };
+  transformers?: string[];
+  proxyBaseUrl?: string;
 }
 
 /**
  * Full stub mapping definition.
  */
 export interface StubMapping {
+  id?: string;
+  scenario?: { name: string; requiredState?: string; newState?: string };
   name?: string;
   priority?: number;
+  metadata?: Record<string, unknown>;
+  persistent?: boolean;
   request: RequestPattern;
   response: ResponseDefinition;
   scenarioName?: string;

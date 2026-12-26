@@ -178,7 +178,7 @@ def test_import_openapi_yaml():
     client = MockPilotClient(BASE)
     result = client.import_openapi(spec)
     assert result["stubs_created"] == 2
-    assert responses.calls[0].request.headers["Content-Type"] == "application/x-yaml"
+    assert responses.calls[0].request.headers["Content-Type"] == "application/json"
 
 
 @responses.activate

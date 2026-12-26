@@ -1,6 +1,8 @@
 package org.mockpilot.testcontainers;
 
-import java.util.HashMap;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -24,6 +26,7 @@ public class StubMapping {
 
     private final String name;
     private final int priority;
+    private final boolean prioritySet;
     private final Map<String, Object> request;
     private final Map<String, Object> response;
     private final Map<String, Object> scenarioConfig;
@@ -31,6 +34,7 @@ public class StubMapping {
     private StubMapping(Builder builder) {
         this.name = builder.name;
         this.priority = builder.priority;
+        this.prioritySet = builder.prioritySet;
         this.request = builder.request;
         this.response = builder.response;
         this.scenarioConfig = builder.scenarioConfig;
@@ -55,13 +59,14 @@ public class StubMapping {
         if (name != null) {
             body.put("name", name);
         }
-        if (priority > 0) {
+        if (prioritySet) {
             body.put("priority", priority);
         }
+        body.put("id", "00000000-0000-0000-0000-000000000000");
         body.put("request", request);
         body.put("response", response);
         if (!scenarioConfig.isEmpty()) {
-            body.putAll(scenarioConfig);
+            body.put("scenario", scenarioConfig);
         }
         return body;
     }
@@ -88,12 +93,13 @@ public class StubMapping {
     public static class Builder {
         private String name;
         private int priority;
+        private boolean prioritySet;
         private final Map<String, Object> request = new LinkedHashMap<>();
         private final Map<String, Object> response = new LinkedHashMap<>();
         private final Map<String, Object> scenarioConfig = new LinkedHashMap<>();
         private final Map<String, Object> requestHeaders = new LinkedHashMap<>();
         private final Map<String, Object> requestQueryParams = new LinkedHashMap<>();
-        private final Map<String, String> responseHeaders = new LinkedHashMap<>();
+        private final Map<String, Object> responseHeaders = new LinkedHashMap<>();
 
         /**
          * Sets the stub name (optional, for documentation purposes).
@@ -114,7 +120,25 @@ public class StubMapping {
          */
         public Builder priority(int priority) {
             this.priority = priority;
+            this.prioritySet = true;
             return this;
+        }
+
+        private static Map<String, Object> matcher(String name, String value) {
+            Map<String, String> types = Map.of("equalTo", "EqualTo", "matches", "Matches",
+                    "contains", "Contains", "equalToJson", "EqualToJson", "matchesJsonPath", "MatchesJsonPath");
+            String type = types.get(name);
+            if (type == null) throw new IllegalArgumentException("Unsupported matcher: " + name);
+            Object content = value;
+            if (name.equals("equalToJson")) {
+                try {
+                    content = Map.of("json", new ObjectMapper().readTree(value),
+                            "ignore_extra_elements", false, "ignore_array_order", false);
+                } catch (JsonProcessingException e) {
+                    throw new IllegalArgumentException("Invalid JSON body matcher", e);
+                }
+            }
+            return Map.of("type", type, "value", content);
         }
 
         // ---- Request matching ----
@@ -137,7 +161,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder urlPath(String path) {
-            request.put("urlPath", path);
+            request.put("url", Map.of("type", "UrlPath", "value", path));
             return this;
         }
 
@@ -148,7 +172,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder urlPathPattern(String pattern) {
-            request.put("urlPathPattern", pattern);
+            request.put("url", Map.of("type", "UrlPathRegex", "value", pattern));
             return this;
         }
 
@@ -159,7 +183,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder urlPattern(String pattern) {
-            request.put("urlPattern", pattern);
+            request.put("url", Map.of("type", "UrlRegex", "value", pattern));
             return this;
         }
 
@@ -171,8 +195,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withRequestHeader(String headerName, String value) {
-            Map<String, String> matcher = new HashMap<>();
-            matcher.put("equalTo", value);
+            Map<String, Object> matcher = matcher("equalTo", value);
             requestHeaders.put(headerName, matcher);
             return this;
         }
@@ -186,8 +209,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withRequestHeader(String headerName, String matcherType, String value) {
-            Map<String, String> matcher = new HashMap<>();
-            matcher.put(matcherType, value);
+            Map<String, Object> matcher = matcher(matcherType, value);
             requestHeaders.put(headerName, matcher);
             return this;
         }
@@ -200,8 +222,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withQueryParam(String paramName, String value) {
-            Map<String, String> matcher = new HashMap<>();
-            matcher.put("equalTo", value);
+            Map<String, Object> matcher = matcher("equalTo", value);
             requestQueryParams.put(paramName, matcher);
             return this;
         }
@@ -215,8 +236,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withQueryParam(String paramName, String matcherType, String value) {
-            Map<String, String> matcher = new HashMap<>();
-            matcher.put(matcherType, value);
+            Map<String, Object> matcher = matcher(matcherType, value);
             requestQueryParams.put(paramName, matcher);
             return this;
         }
@@ -228,8 +248,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withRequestBodyEqualToJson(String json) {
-            Map<String, String> bodyPattern = new LinkedHashMap<>();
-            bodyPattern.put("equalToJson", json);
+            Map<String, Object> bodyPattern = matcher("equalToJson", json);
             request.put("bodyPatterns", new Object[]{bodyPattern});
             return this;
         }
@@ -241,8 +260,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withRequestBodyMatching(String pattern) {
-            Map<String, String> bodyPattern = new LinkedHashMap<>();
-            bodyPattern.put("matches", pattern);
+            Map<String, Object> bodyPattern = matcher("matches", pattern);
             request.put("bodyPatterns", new Object[]{bodyPattern});
             return this;
         }
@@ -254,8 +272,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withRequestBodyMatchingJsonPath(String jsonPath) {
-            Map<String, String> bodyPattern = new LinkedHashMap<>();
-            bodyPattern.put("matchesJsonPath", jsonPath);
+            Map<String, Object> bodyPattern = matcher("matchesJsonPath", jsonPath);
             request.put("bodyPatterns", new Object[]{bodyPattern});
             return this;
         }
@@ -280,9 +297,19 @@ public class StubMapping {
          * @return this builder
          */
         public Builder body(String body) {
+            response.put("body", Map.of("type", "Literal", "value", body));
+            return this;
+        }
+
+        /** Sets a JSON response value using the native tagged body form. */
+        public Builder jsonBody(Object value) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("type", "Json");
+            body.put("value", value);
             response.put("body", body);
             return this;
         }
+
 
         /**
          * Sets the response body as a JSON file reference.
@@ -291,7 +318,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder bodyFileName(String filename) {
-            response.put("bodyFileName", filename);
+            response.put("body", Map.of("type", "File", "value", filename));
             return this;
         }
 
@@ -303,7 +330,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withResponseHeader(String headerName, String value) {
-            responseHeaders.put(headerName, value);
+            responseHeaders.put(headerName, List.of(value));
             return this;
         }
 
@@ -314,7 +341,8 @@ public class StubMapping {
          * @return this builder
          */
         public Builder withFixedDelay(int milliseconds) {
-            response.put("fixedDelayMilliseconds", milliseconds);
+            if (milliseconds < 0) throw new IllegalArgumentException("Delay must be nonnegative");
+            response.put("delay", Map.of("type", "Fixed", "milliseconds", milliseconds));
             return this;
         }
 
@@ -338,7 +366,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder inScenario(String scenarioName) {
-            scenarioConfig.put("scenarioName", scenarioName);
+            scenarioConfig.put("name", scenarioName);
             return this;
         }
 
@@ -349,7 +377,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder whenScenarioStateIs(String state) {
-            scenarioConfig.put("requiredScenarioState", state);
+            scenarioConfig.put("requiredState", state);
             return this;
         }
 
@@ -360,7 +388,7 @@ public class StubMapping {
          * @return this builder
          */
         public Builder willSetStateTo(String state) {
-            scenarioConfig.put("newScenarioState", state);
+            scenarioConfig.put("newState", state);
             return this;
         }
 
@@ -370,11 +398,15 @@ public class StubMapping {
          * @return the constructed stub mapping
          */
         public StubMapping build() {
+            request.putIfAbsent("url", Map.of("type", "Any"));
+            if (!scenarioConfig.isEmpty() && !scenarioConfig.containsKey("name")) {
+                throw new IllegalArgumentException("Scenario states require inScenario(name)");
+            }
             if (!requestHeaders.isEmpty()) {
                 request.put("headers", new LinkedHashMap<>(requestHeaders));
             }
             if (!requestQueryParams.isEmpty()) {
-                request.put("queryParameters", new LinkedHashMap<>(requestQueryParams));
+                request.put("queryParams", new LinkedHashMap<>(requestQueryParams));
             }
             if (!response.containsKey("status")) {
                 response.put("status", 200);
