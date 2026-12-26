@@ -25,3 +25,9 @@ docs/book/
 # OS
 .DS_Store
 Thumbs.db
+# Generated Python and TypeScript files
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.pytest_cache/
+**/*.tsbuildinfo
