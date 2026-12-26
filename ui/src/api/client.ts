@@ -12,7 +12,9 @@ async function fetchJson<T>(path: string, options?: RequestInit): Promise<T> {
     throw new Error(`${res.status}: ${text}`)
   }
   if (res.status === 204) return {} as T
-  return res.json()
+  // Some endpoints (e.g. POST /reset) return 200 with an empty body.
+  const text = await res.text()
+  return (text ? JSON.parse(text) : {}) as T
 }
 
 // === Stubs ===

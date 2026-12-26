@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use std::sync::Arc;
 
+use crate::error::ApiError;
 use crate::routes::AdminState;
 
 /// Query params for the destructive `/reset` endpoint.
@@ -40,30 +41,38 @@ pub async fn version() -> Json<VersionResponse> {
 pub async fn reset_all(
     State(state): State<Arc<AdminState>>,
     Query(query): Query<ResetQuery>,
-) -> Result<StatusCode, StatusCode> {
-    // Guard this destructive endpoint behind an explicit confirmation so a stray
-    // POST (or CSRF) can't wipe all data (MP-009). Require `?confirm=true`.
+) -> Result<StatusCode, ApiError> {
+    // Guard this destructive endpoint behind an explicit confirmation so a
+    // stray or accidental POST can't wipe all data (MP-009). Note this is NOT
+    // CSRF protection — a forged cross-site request can include the query
+    // param just as easily; configure an admin API key (`require_api_key`)
+    // when the admin port is reachable from a browser.
     if !query.confirm {
-        return Err(StatusCode::BAD_REQUEST);
+        tracing::warn!("Rejected POST /reset without ?confirm=true");
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "POST /reset deletes all stubs, journal entries, and scenario state; \
+             pass ?confirm=true to confirm",
+        ));
     }
     state
         .storage
         .stubs
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
     state
         .storage
         .journal
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
     state
         .storage
         .scenarios
         .reset_all()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     // Also clear the other protocol stub stores and contracts so /reset truly
     // returns the server to a clean state (MP-041).
@@ -72,25 +81,25 @@ pub async fn reset_all(
         .sse_stubs
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
     state
         .storage
         .websocket_stubs
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
     state
         .storage
         .graphql_stubs
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
     state
         .storage
         .grpc_stubs
         .clear()
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     // Rebuild router (now empty)
     let mut router: tokio::sync::RwLockWriteGuard<'_, mockpilot_core::matching::StubRouter> =

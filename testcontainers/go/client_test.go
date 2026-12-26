@@ -394,6 +394,9 @@ func TestReset(t *testing.T) {
 		if r.Method != "POST" || r.URL.Path != "/reset" {
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 		}
+		if r.URL.Query().Get("confirm") != "true" {
+			t.Errorf("expected confirm=true query param, got %q", r.URL.RawQuery)
+		}
 		w.WriteHeader(200)
 		w.Write([]byte(`{}`))
 	}))

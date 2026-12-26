@@ -20,9 +20,9 @@ This guide helps you migrate from MockServer to MockPilot. While both are API mo
 |-----------|------------|-----------|
 | Create expectation | `PUT /mockserver/expectation` | `POST /stubs` |
 | List expectations | `PUT /mockserver/retrieve?type=ACTIVE_EXPECTATIONS` | `GET /stubs` |
-| Clear expectations | `PUT /mockserver/clear` | `POST /reset` |
+| Clear expectations | `PUT /mockserver/clear` | `POST /reset?confirm=true` |
 | Verify requests | `PUT /mockserver/verify` | `GET /journal` |
-| Reset | `PUT /mockserver/reset` | `POST /reset` |
+| Reset | `PUT /mockserver/reset` | `POST /reset?confirm=true` |
 
 ### Stub/Expectation Format
 

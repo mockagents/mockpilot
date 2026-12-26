@@ -211,12 +211,20 @@ impl RequestPattern {
     /// `None` if all patterns are supported. Lets the admin API reject such
     /// stubs at creation time instead of silently never matching.
     pub fn first_unsupported_pattern(&self) -> Option<&'static str> {
+        self.unsupported_patterns().first().copied()
+    }
+
+    /// Names of all not-yet-implemented `StringPattern` variants used anywhere
+    /// in this request pattern. Lets stub updates grandfather patterns a
+    /// stored stub already carries from before validation was added.
+    pub fn unsupported_patterns(&self) -> Vec<&'static str> {
         self.body_patterns
             .iter()
             .chain(self.headers.values())
             .chain(self.query_params.values())
             .chain(self.cookies.values())
-            .find_map(|p| p.first_unsupported())
+            .filter_map(|p| p.first_unsupported())
+            .collect()
     }
 
     /// Match an incoming request against this pattern.

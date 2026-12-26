@@ -133,7 +133,8 @@ class MockPilotClient:
 
     def reset(self) -> None:
         """Reset all stubs, journal, and scenarios."""
-        self._post("/reset")
+        # The server requires explicit confirmation on this destructive endpoint.
+        self._post("/reset?confirm=true")
 
     # ---- Recording ----
 

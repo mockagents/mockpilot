@@ -235,7 +235,8 @@ export class MockPilotClient {
 
   /** Resets all stubs, journal, and scenarios. */
   async reset(): Promise<void> {
-    await this.post("/reset", {});
+    // The server requires explicit confirmation on this destructive endpoint.
+    await this.post("/reset?confirm=true", {});
   }
 
   // ---- Internal HTTP helpers ----

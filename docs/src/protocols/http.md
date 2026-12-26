@@ -207,12 +207,10 @@ Headers are specified as a map of header name to array of values:
 
 ## Proxy Mode
 
-Forward unmatched requests to a real backend:
+Per-stub proxying (`proxyBaseUrl`) is **not implemented yet** — stubs that set
+it are rejected with `422 Unprocessable Entity` rather than silently ignored.
 
-```json
-{
-  "response": {
-    "proxyBaseUrl": "https://api.real-service.com"
-  }
-}
-```
+To forward unmatched requests to a real backend, use
+[recording mode](../recording-playback.md): while a recording session is
+active, unmatched requests are proxied to the target URL and the responses are
+captured as stubs.

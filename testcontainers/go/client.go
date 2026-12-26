@@ -175,7 +175,8 @@ func (c *Client) Version(ctx context.Context) (json.RawMessage, error) {
 
 // Reset resets all stubs, journal, and scenarios.
 func (c *Client) Reset(ctx context.Context) error {
-	_, err := c.postJSON(ctx, "/reset", struct{}{})
+	// The server requires explicit confirmation on this destructive endpoint.
+	_, err := c.postJSON(ctx, "/reset?confirm=true", struct{}{})
 	return err
 }
 

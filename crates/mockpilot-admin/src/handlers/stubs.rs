@@ -6,6 +6,7 @@ use mockpilot_core::stub::StubMapping;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::error::ApiError;
 use crate::routes::AdminState;
 
 #[derive(serde::Serialize)]
@@ -41,16 +42,20 @@ pub async fn get_stub(
 pub async fn create_stub(
     State(state): State<Arc<AdminState>>,
     Json(mut stub): Json<StubMapping>,
-) -> Result<(StatusCode, Json<StubMapping>), StatusCode> {
+) -> Result<(StatusCode, Json<StubMapping>), ApiError> {
     // Reject patterns/response features that aren't implemented yet — they'd
     // never match (or silently no-op) at runtime, so fail fast at creation.
     if let Some(unsupported) = stub.request.first_unsupported_pattern() {
         tracing::warn!("Rejected stub with unimplemented pattern type: {}", unsupported);
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(ApiError::unprocessable(format!(
+            "request pattern uses {unsupported}, which is not implemented yet"
+        )));
     }
     if let Some(unsupported) = stub.response.first_unsupported() {
         tracing::warn!("Rejected stub with unimplemented response feature: {}", unsupported);
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(ApiError::unprocessable(format!(
+            "response uses {unsupported}, which is not implemented yet"
+        )));
     }
 
     // Ensure new ID and timestamps
@@ -66,7 +71,7 @@ pub async fn create_stub(
         .stubs
         .insert(&stub)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     // Update the router index
     let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
@@ -86,20 +91,43 @@ pub async fn update_stub(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
     Json(mut stub): Json<StubMapping>,
-) -> Result<Json<StubMapping>, StatusCode> {
+) -> Result<Json<StubMapping>, ApiError> {
     // Verify exists
     let existing = state
         .storage
         .stubs
         .get(&id)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+        .map_err(|_| ApiError::internal())?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "stub not found"))?;
 
-    if stub.request.first_unsupported_pattern().is_some()
-        || stub.response.first_unsupported().is_some()
+    // Reject unsupported patterns/features like create_stub does, but
+    // grandfather anything the stored stub already carries (it may predate
+    // this validation) — otherwise such stubs could never be edited at all.
+    // A grandfathered feature stays ignored at serve time, same as before.
+    let existing_patterns = existing.request.unsupported_patterns();
+    if let Some(unsupported) = stub
+        .request
+        .unsupported_patterns()
+        .into_iter()
+        .find(|p| !existing_patterns.contains(p))
     {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        tracing::warn!("Rejected stub update with unimplemented pattern type: {}", unsupported);
+        return Err(ApiError::unprocessable(format!(
+            "request pattern uses {unsupported}, which is not implemented yet"
+        )));
+    }
+    let existing_features = existing.response.unsupported_features();
+    if let Some(unsupported) = stub
+        .response
+        .unsupported_features()
+        .into_iter()
+        .find(|f| !existing_features.contains(f))
+    {
+        tracing::warn!("Rejected stub update with unimplemented response feature: {}", unsupported);
+        return Err(ApiError::unprocessable(format!(
+            "response uses {unsupported}, which is not implemented yet"
+        )));
     }
 
     stub.id = id;
@@ -114,7 +142,7 @@ pub async fn update_stub(
         .stubs
         .update(&stub)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     // Update router: remove old, add new
     let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
@@ -175,14 +203,26 @@ pub struct BatchCreateRequest {
 pub async fn create_batch(
     State(state): State<Arc<AdminState>>,
     Json(batch): Json<BatchCreateRequest>,
-) -> Result<(StatusCode, Json<StubListResponse>), StatusCode> {
+) -> Result<(StatusCode, Json<StubListResponse>), ApiError> {
     if batch.stubs.len() > MAX_BATCH_SIZE {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(ApiError::unprocessable(format!(
+            "batch exceeds the maximum of {MAX_BATCH_SIZE} stubs; split the import into multiple calls"
+        )));
     }
-    if batch.stubs.iter().any(|s| {
-        s.request.first_unsupported_pattern().is_some() || s.response.first_unsupported().is_some()
+    if let Some((index, unsupported)) = batch.stubs.iter().enumerate().find_map(|(i, s)| {
+        s.request
+            .first_unsupported_pattern()
+            .or_else(|| s.response.first_unsupported())
+            .map(|u| (i, u))
     }) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        tracing::warn!(
+            "Rejected stub batch: stub at index {} uses unimplemented feature: {}",
+            index,
+            unsupported
+        );
+        return Err(ApiError::unprocessable(format!(
+            "stub at index {index} uses {unsupported}, which is not implemented yet"
+        )));
     }
     let mut stubs = batch.stubs;
     let now = chrono::Utc::now();
@@ -200,7 +240,7 @@ pub async fn create_batch(
         .stubs
         .insert_batch(&stubs)
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|_| ApiError::internal())?;
 
     let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
     for stub in &stubs {

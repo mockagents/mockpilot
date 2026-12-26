@@ -14,7 +14,7 @@ This guide helps you migrate from WireMock to MockPilot. While many concepts are
 | Get stub | `GET /__admin/mappings/{id}` | `GET /stubs/{id}` |
 | Delete stub | `DELETE /__admin/mappings/{id}` | `DELETE /stubs/{id}` |
 | Journal | `GET /__admin/requests` | `GET /journal` |
-| Reset | `POST /__admin/reset` | `POST /reset` |
+| Reset | `POST /__admin/reset` | `POST /reset?confirm=true` |
 | Health | `GET /__admin/health` | `GET /health` |
 
 **Important**: MockPilot uses a separate admin port (default 8081) rather than a `/__admin` prefix on the mock port. This cleanly separates admin and mock traffic.

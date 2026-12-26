@@ -56,7 +56,7 @@ mockpilot/
 4. `RequestPattern::match_request` scores candidates with weighted matching
 5. Best matching stub's `ResponseDefinition` is selected
 6. Template engine renders the response (if templating is enabled)
-7. Response is returned to the client (with optional delay/fault injection)
+7. Response is returned to the client (with an optional fixed delay)
 
 ## Quick Example
 

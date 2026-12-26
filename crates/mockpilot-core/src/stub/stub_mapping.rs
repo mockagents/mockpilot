@@ -109,28 +109,37 @@ fn default_status() -> u16 {
 }
 
 impl ResponseDefinition {
-    /// Name of the first response feature that is accepted by the API but not
-    /// actually honored when serving, or `None` if everything is supported.
-    /// Lets the admin API reject such stubs at creation instead of silently
-    /// returning an empty body / zero delay at serve time.
-    pub fn first_unsupported(&self) -> Option<&'static str> {
+    /// Names of all response features that are accepted by the API but not
+    /// actually honored when serving. Lets the admin API reject such stubs at
+    /// creation instead of silently returning an empty body / zero delay at
+    /// serve time, while letting updates grandfather features a stored stub
+    /// already carries from before validation was added.
+    pub fn unsupported_features(&self) -> Vec<&'static str> {
+        let mut features = Vec::new();
         if matches!(self.body, Some(ResponseBody::File(_))) {
-            return Some("ResponseBody::File");
+            features.push("ResponseBody::File");
         }
         // Fault injection and per-stub proxying are accepted by the data model
         // but not applied at serve time — reject rather than silently ignore
         // (MP-010), consistent with the unimplemented body/delay variants.
         if self.fault.is_some() {
-            return Some("fault (fault injection)");
+            features.push("fault (fault injection)");
         }
         if self.proxy_base_url.is_some() {
-            return Some("proxy_base_url");
+            features.push("proxy_base_url");
         }
         match self.delay {
-            Some(DelaySpec::LogNormal { .. }) => Some("DelaySpec::LogNormal"),
-            Some(DelaySpec::ChunkedDribble { .. }) => Some("DelaySpec::ChunkedDribble"),
-            _ => None,
+            Some(DelaySpec::LogNormal { .. }) => features.push("DelaySpec::LogNormal"),
+            Some(DelaySpec::ChunkedDribble { .. }) => features.push("DelaySpec::ChunkedDribble"),
+            _ => {}
         }
+        features
+    }
+
+    /// First entry of [`Self::unsupported_features`], or `None` if everything
+    /// is supported.
+    pub fn first_unsupported(&self) -> Option<&'static str> {
+        self.unsupported_features().first().copied()
     }
 }
 
@@ -312,5 +321,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(proxy.first_unsupported(), Some("proxy_base_url"));
+    }
+
+    #[test]
+    fn response_unsupported_features_lists_all_offenders() {
+        let ok = ResponseDefinition::default();
+        assert!(ok.unsupported_features().is_empty());
+
+        // Multiple unsupported features are all reported, so updates can
+        // grandfather exactly the set an existing stub already carries.
+        let combined = ResponseDefinition {
+            fault: Some(FaultType::EmptyResponse),
+            proxy_base_url: Some("http://example.com".into()),
+            delay: Some(DelaySpec::LogNormal { median: 1.0, sigma: 0.5 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            combined.unsupported_features(),
+            vec![
+                "fault (fault injection)",
+                "proxy_base_url",
+                "DelaySpec::LogNormal"
+            ]
+        );
+        assert_eq!(combined.first_unsupported(), Some("fault (fault injection)"));
     }
 }

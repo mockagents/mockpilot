@@ -239,7 +239,8 @@ public class MockPilotClient {
      * @throws MockPilotClientException on failure
      */
     public void reset() {
-        post("/reset", "");
+        // The server requires explicit confirmation on this destructive endpoint.
+        post("/reset?confirm=true", "");
     }
 
     // ---- Internal HTTP helpers ----

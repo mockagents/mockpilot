@@ -446,10 +446,15 @@ Response:
 ### Reset All State
 
 ```
-POST /reset
+POST /reset?confirm=true
 ```
 
-Deletes all stubs, clears the journal, and resets all scenarios.
+Deletes all stubs (including WebSocket/SSE/gRPC/GraphQL stubs), clears the
+journal, and resets all scenarios.
+
+The `confirm=true` query parameter is required — this endpoint is destructive,
+and calling it without confirmation returns `400 Bad Request` with an error
+body instead of resetting anything.
 
 Response: `200 OK`.
 

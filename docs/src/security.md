@@ -80,8 +80,8 @@ To protect against resource exhaustion, MockPilot enforces:
 ## Fail-fast validation
 
 Stubs that use features which aren't honored at serve time are rejected at
-creation/update with `422` (rather than silently never matching or returning an
-empty body):
+creation/update with `422` and a JSON error body naming the offending feature
+(rather than silently never matching or returning an empty body):
 
 - Unimplemented match patterns: `EqualToXml`, `MatchesXPath`, `Before`, `After`,
   `EqualToDateTime`, `MatchesJsonSchema`.
@@ -89,8 +89,24 @@ empty body):
   `LogNormal` / `ChunkedDribble` delay types, `fault` injection, and
   per-stub `proxy_base_url`.
 
-`POST /reset` is destructive and requires explicit confirmation — it returns
-`400` unless called with `?confirm=true`.
+Stubs stored before this validation existed are grandfathered on update: a
+`PUT /stubs/{id}` may keep an unsupported feature the stored stub already has
+(it stays ignored at serve time), but cannot introduce a new one.
+
+## Destructive endpoints
+
+`POST /reset` wipes all stubs, journal entries, and scenario state, so it
+requires explicit confirmation — it returns `400` with an error body unless
+called with `?confirm=true`. This guards against accidental or stray resets
+(a mistyped script, a health-check probe). It is deliberately not applied to
+the scoped deletion endpoints (`DELETE /journal`, `POST /stubs/batch/delete`),
+which are routinely called in test loops and only delete what they name.
+
+Note the confirmation parameter is **not** CSRF protection — a forged
+cross-site request can include `?confirm=true` just as easily. If the admin
+port is reachable from a browser you don't fully control, configure an
+[admin API key](#admin-api-key-optional-auth): cross-site forms cannot set the
+`X-API-Key` / `Authorization` headers, so the key also blocks CSRF.
 
 ## CORS
 

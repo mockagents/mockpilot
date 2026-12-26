@@ -146,6 +146,8 @@ def test_reset():
     client.reset()
     assert len(responses.calls) == 1
     assert responses.calls[0].request.method == "POST"
+    # The destructive endpoint requires explicit confirmation.
+    assert "confirm=true" in responses.calls[0].request.url
 
 
 @responses.activate
