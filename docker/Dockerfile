@@ -11,7 +11,8 @@ WORKDIR /app
 COPY . .
 COPY --from=ui /app/ui/dist ./ui/dist
 # The distributed image supports both advertised durable storage backends.
-RUN cargo build --release --locked --bin mockpilot --features postgres
+ARG CARGO_NET_OFFLINE=false
+RUN CARGO_NET_OFFLINE="$CARGO_NET_OFFLINE" cargo build --release --locked --bin mockpilot --features postgres
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 curl && rm -rf /var/lib/apt/lists/*     && groupadd --gid 10001 mockpilot && useradd --uid 10001 --gid 10001 --home-dir /data --no-create-home mockpilot     && mkdir -p /data && chown mockpilot:mockpilot /data
