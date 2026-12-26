@@ -1,18 +1,11 @@
 use anyhow::{Context, Result};
 use mockpilot_core::stub::StubMapping;
 
-pub async fn run(output: &str) -> Result<()> {
-    run_with_port(output, 8081).await
-}
-
-pub async fn run_with_port(output: &str, admin_port: u16) -> Result<()> {
+pub async fn run(output: &str, connection: &super::connection::AdminConnection) -> Result<()> {
     tracing::info!("Exporting stubs to: {}", output);
 
-    let url = format!("http://localhost:{}/stubs", admin_port);
-    let client = reqwest::Client::new();
-
-    let resp = client
-        .get(&url)
+    let resp = connection
+        .request(reqwest::Method::GET, "/stubs")?
         .send()
         .await
         .context("Failed to connect to admin API. Is the server running?")?;
@@ -90,7 +83,11 @@ mod tests {
 
     #[test]
     fn test_serialize_multiple_stubs() {
-        let json = format!("[{}, {}]", stub_json("GET", "/a", 200), stub_json("DELETE", "/b", 204));
+        let json = format!(
+            "[{}, {}]",
+            stub_json("GET", "/a", 200),
+            stub_json("DELETE", "/b", 204)
+        );
         let stubs: Vec<StubMapping> = serde_json::from_str(&json).unwrap();
         let serialized = serde_json::to_string_pretty(&stubs).unwrap();
         let deserialized: Vec<StubMapping> = serde_json::from_str(&serialized).unwrap();
@@ -102,13 +99,16 @@ mod tests {
     #[test]
     fn test_serialize_preserves_name_and_priority() {
         let id = uuid::Uuid::new_v4();
-        let json = format!(r#"{{
+        let json = format!(
+            r#"{{
             "id": "{}",
             "name": "test stub",
             "priority": 3,
             "request": {{ "method": "GET", "url": {{ "type": "Url", "value": "/named" }} }},
             "response": {{ "status": 200 }}
-        }}"#, id);
+        }}"#,
+            id
+        );
         let json = json.as_str();
         let stub: StubMapping = serde_json::from_str(json).unwrap();
         let serialized = serde_json::to_string(&stub).unwrap();

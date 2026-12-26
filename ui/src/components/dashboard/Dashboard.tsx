@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { Activity, FileJson, ScrollText, Clock, Wifi, WifiOff } from 'lucide-react'
 import * as api from '../../api/client'
 import type { ServeEvent, VersionInfo } from '../../api/types'
@@ -10,7 +10,6 @@ export default function Dashboard() {
   const [journalCount, setJournalCount] = useState(0)
   const [recentEvents, setRecentEvents] = useState<ServeEvent[]>([])
   const [error, setError] = useState<string | null>(null)
-  const wsConnectedRef = useRef(false)
 
   // Load data via REST API (used for initial load and polling fallback)
   const loadData = useCallback(async () => {
@@ -36,6 +35,10 @@ export default function Dashboard() {
     const { type, data } = event
 
     switch (type) {
+      case 'ready':
+      case 'lagged':
+        void loadData()
+        break
       case 'stub_matched':
       case 'stub_unmatched': {
         // Prepend to live request log as a ServeEvent
@@ -91,28 +94,21 @@ export default function Dashboard() {
       default:
         break
     }
-  }, [])
+  }, [loadData])
 
   const { status: wsStatus } = useWebSocket({
     onMessage: handleWsMessage,
   })
-
-  // Track WS connection status for polling logic
-  useEffect(() => {
-    wsConnectedRef.current = wsStatus === 'connected'
-  }, [wsStatus])
 
   // Initial data load
   useEffect(() => {
     loadData()
   }, [loadData])
 
-  // Polling fallback: only poll when WebSocket is not connected
+  // Reconcile counts even while connected: older servers emit lifecycle events only.
   useEffect(() => {
     const interval = setInterval(() => {
-      if (!wsConnectedRef.current) {
-        loadData()
-      }
+      loadData()
     }, 3000)
     return () => clearInterval(interval)
   }, [loadData])

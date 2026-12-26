@@ -1,14 +1,8 @@
 use anyhow::Result;
-use mockpilot_core::config::MockPilotConfig;
+use mockpilot_core::config::{ConfigOverrides, MockPilotConfig};
+use std::path::Path;
 
-pub async fn run(
-    port: u16,
-    admin_port: u16,
-    bind: String,
-    admin_bind: String,
-    admin_api_key: Option<String>,
-    admin_allowed_origins: Vec<String>,
-) -> Result<()> {
+pub async fn run(path: Option<&Path>, overrides: ConfigOverrides) -> Result<()> {
     tracing::info!(
         r#"
   __  __            _    ____  _ _       _
@@ -19,13 +13,12 @@ pub async fn run(
 "#
     );
 
-    let mut config = MockPilotConfig::default();
-    config.server.port = port;
-    config.server.admin_port = admin_port;
-    config.server.bind = bind;
-    config.server.admin_bind = admin_bind;
-    config.server.admin_api_key = admin_api_key;
-    config.server.admin_allowed_origins = admin_allowed_origins;
+    let config = MockPilotConfig::load(path, overrides)?;
 
-    mockpilot_server::server::start_server_with_config(port, admin_port, config).await
+    mockpilot_server::server::start_server_with_config(
+        config.server.port,
+        config.server.admin_port,
+        config,
+    )
+    .await
 }

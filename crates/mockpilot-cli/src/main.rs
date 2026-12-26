@@ -1,5 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use mockpilot_core::config::{ConfigOverrides, StorageBackend};
+use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
 mod commands;
@@ -9,7 +11,7 @@ mod commands;
     name = "mockpilot",
     version,
     about = "MockPilot - Fast, feature-rich API mock server",
-    long_about = "MockPilot is a next-generation API mock server with a rich web UI,\nmulti-protocol support, and contract testing built-in."
+    long_about = "MockPilot serves configurable API mocks with an admin API and web UI."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -20,39 +22,53 @@ struct Cli {
 enum Commands {
     /// Start the mock server
     Start {
+        /// Explicit TOML configuration file (otherwise MOCKPILOT_CONFIG or mockpilot.toml)
+        #[arg(long)]
+        config: Option<PathBuf>,
         /// Port for the mock server
-        #[arg(short, long, default_value = "8080", env = "MOCKPILOT_PORT")]
-        port: u16,
+        #[arg(short, long)]
+        port: Option<u16>,
 
         /// Port for the admin API
-        #[arg(short, long, default_value = "8081", env = "MOCKPILOT_ADMIN_PORT")]
-        admin_port: u16,
+        #[arg(short, long)]
+        admin_port: Option<u16>,
 
         /// Bind address for the mock server
-        #[arg(short, long, default_value = "0.0.0.0", env = "MOCKPILOT_BIND")]
-        bind: String,
+        #[arg(short, long)]
+        bind: Option<String>,
 
         /// Bind address for the admin API (defaults to localhost-only; expose
         /// beyond 127.0.0.1 only when network-isolated, behind an
         /// authenticating proxy, or with --admin-api-key set)
-        #[arg(long, default_value = "127.0.0.1", env = "MOCKPILOT_ADMIN_BIND")]
-        admin_bind: String,
+        #[arg(long)]
+        admin_bind: Option<String>,
 
         /// Optional admin API key. When set, admin requests must send it via
         /// `X-API-Key` or `Authorization: Bearer <key>` (health/version exempt).
-        #[arg(long, env = "MOCKPILOT_ADMIN_API_KEY")]
+        #[arg(long)]
         admin_api_key: Option<String>,
 
         /// Comma-separated allowed CORS origins for the admin API. Empty =
         /// permissive (any origin).
-        #[arg(long, value_delimiter = ',', env = "MOCKPILOT_ADMIN_ALLOWED_ORIGINS")]
-        admin_allowed_origins: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        admin_allowed_origins: Option<Vec<String>>,
+
+        #[arg(long)]
+        storage_backend: Option<StorageBackend>,
+        #[arg(long)]
+        storage_path: Option<String>,
+        #[arg(long)]
+        postgres_url: Option<String>,
+        #[arg(long)]
+        journal_max_entries: Option<u64>,
     },
 
     /// Import stubs from a file or directory
     Import {
         /// Path to stub file(s) — JSON or YAML
         path: String,
+        #[command(flatten)]
+        connection: commands::connection::AdminConnection,
     },
 
     /// Export all stubs to a file
@@ -60,6 +76,8 @@ enum Commands {
         /// Output file path
         #[arg(short, long, default_value = "stubs.json")]
         output: String,
+        #[command(flatten)]
+        connection: commands::connection::AdminConnection,
     },
 
     /// Show server version
@@ -76,28 +94,40 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Commands::Start {
+            config,
             port,
             admin_port,
             bind,
             admin_bind,
             admin_api_key,
             admin_allowed_origins,
+            storage_backend,
+            storage_path,
+            postgres_url,
+            journal_max_entries,
         } => {
             commands::start::run(
-                port,
-                admin_port,
-                bind,
-                admin_bind,
-                admin_api_key,
-                admin_allowed_origins,
+                config.as_deref(),
+                ConfigOverrides {
+                    port,
+                    admin_port,
+                    bind,
+                    admin_bind,
+                    admin_api_key,
+                    admin_allowed_origins,
+                    storage_backend,
+                    storage_path,
+                    postgres_url,
+                    journal_max_entries,
+                },
             )
             .await?;
         }
-        Commands::Import { path } => {
-            commands::import::run(&path).await?;
+        Commands::Import { path, connection } => {
+            commands::import::run(&path, &connection).await?;
         }
-        Commands::Export { output } => {
-            commands::export::run(&output).await?;
+        Commands::Export { output, connection } => {
+            commands::export::run(&output, &connection).await?;
         }
         Commands::Version => {
             println!("MockPilot v{}", env!("CARGO_PKG_VERSION"));
@@ -122,13 +152,14 @@ mod tests {
                 admin_bind,
                 admin_api_key,
                 admin_allowed_origins,
+                ..
             } => {
-                assert_eq!(port, 8080);
-                assert_eq!(admin_port, 8081);
-                assert_eq!(bind, "0.0.0.0");
-                assert_eq!(admin_bind, "127.0.0.1");
+                assert_eq!(port, None);
+                assert_eq!(admin_port, None);
+                assert_eq!(bind, None);
+                assert_eq!(admin_bind, None);
                 assert!(admin_api_key.is_none());
-                assert!(admin_allowed_origins.is_empty());
+                assert!(admin_allowed_origins.is_none());
             }
             _ => panic!("Expected Start command"),
         }
@@ -136,15 +167,21 @@ mod tests {
 
     #[test]
     fn test_parse_start_custom_ports() {
-        let cli =
-            Cli::try_parse_from(["mockpilot", "start", "--port", "9090", "--admin-port", "9091"])
-                .unwrap();
+        let cli = Cli::try_parse_from([
+            "mockpilot",
+            "start",
+            "--port",
+            "9090",
+            "--admin-port",
+            "9091",
+        ])
+        .unwrap();
         match cli.command {
             Commands::Start {
                 port, admin_port, ..
             } => {
-                assert_eq!(port, 9090);
-                assert_eq!(admin_port, 9091);
+                assert_eq!(port, Some(9090));
+                assert_eq!(admin_port, Some(9091));
             }
             _ => panic!("Expected Start command"),
         }
@@ -152,8 +189,17 @@ mod tests {
 
     #[test]
     fn test_parse_start_short_flags() {
-        let cli = Cli::try_parse_from(["mockpilot", "start", "-p", "3000", "-a", "3001", "-b", "127.0.0.1"])
-            .unwrap();
+        let cli = Cli::try_parse_from([
+            "mockpilot",
+            "start",
+            "-p",
+            "3000",
+            "-a",
+            "3001",
+            "-b",
+            "127.0.0.1",
+        ])
+        .unwrap();
         match cli.command {
             Commands::Start {
                 port,
@@ -161,9 +207,9 @@ mod tests {
                 bind,
                 ..
             } => {
-                assert_eq!(port, 3000);
-                assert_eq!(admin_port, 3001);
-                assert_eq!(bind, "127.0.0.1");
+                assert_eq!(port, Some(3000));
+                assert_eq!(admin_port, Some(3001));
+                assert_eq!(bind.as_deref(), Some("127.0.0.1"));
             }
             _ => panic!("Expected Start command"),
         }
@@ -173,7 +219,7 @@ mod tests {
     fn test_parse_import() {
         let cli = Cli::try_parse_from(["mockpilot", "import", "/tmp/stubs"]).unwrap();
         match cli.command {
-            Commands::Import { path } => {
+            Commands::Import { path, .. } => {
                 assert_eq!(path, "/tmp/stubs");
             }
             _ => panic!("Expected Import command"),
@@ -184,7 +230,7 @@ mod tests {
     fn test_parse_export_default() {
         let cli = Cli::try_parse_from(["mockpilot", "export"]).unwrap();
         match cli.command {
-            Commands::Export { output } => {
+            Commands::Export { output, .. } => {
                 assert_eq!(output, "stubs.json");
             }
             _ => panic!("Expected Export command"),
@@ -196,7 +242,7 @@ mod tests {
         let cli =
             Cli::try_parse_from(["mockpilot", "export", "--output", "my_stubs.json"]).unwrap();
         match cli.command {
-            Commands::Export { output } => {
+            Commands::Export { output, .. } => {
                 assert_eq!(output, "my_stubs.json");
             }
             _ => panic!("Expected Export command"),

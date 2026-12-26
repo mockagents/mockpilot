@@ -7,5 +7,7 @@ async fn main() -> Result<()> {
         .with_env_filter(EnvFilter::from_default_env().add_directive("mockpilot=info".parse()?))
         .init();
 
-    mockpilot_server::start_server(8080, 8081).await
+    let config = mockpilot_core::config::MockPilotConfig::load(None, Default::default())?;
+    mockpilot_server::start_server_with_config(config.server.port, config.server.admin_port, config)
+        .await
 }

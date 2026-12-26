@@ -33,13 +33,23 @@ fn serve_embedded_file(path: &str) -> axum::http::Response<Body> {
 
             // Cache static assets aggressively (they have content hashes in filenames)
             if path.starts_with("assets/") {
-                builder = builder
-                    .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
+                builder =
+                    builder.header(header::CACHE_CONTROL, "public, max-age=31536000, immutable");
             }
 
             builder.body(Body::from(content.data.to_vec())).unwrap()
         }
         None => {
+            if path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains('.'))
+            {
+                return axum::http::Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .body(Body::empty())
+                    .unwrap();
+            }
             // SPA fallback: serve index.html for any non-file path.
             match UiAssets::get("index.html") {
                 Some(content) => axum::http::Response::builder()

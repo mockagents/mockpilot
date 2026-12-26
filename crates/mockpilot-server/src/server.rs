@@ -46,6 +46,7 @@ async fn run(
     config: MockPilotConfig,
     ready: Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>,
 ) -> Result<()> {
+    config.validate()?;
     // Create storage based on config
     let storage = match config.storage.backend {
         StorageBackend::Sqlite => {
@@ -65,32 +66,33 @@ async fn run(
                 let url = config
                     .storage
                     .postgres_url
-                    .clone()
-                    .or_else(|| std::env::var("MOCKPILOT_POSTGRES_URL").ok())
-                    .unwrap_or_else(|| "postgresql://localhost/mockpilot".to_string());
-                tracing::info!("Using PostgreSQL storage at: {}", url);
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("PostgreSQL URL is required"))?;
+                tracing::info!("Using PostgreSQL storage");
                 Arc::new(
-                    mockpilot_storage::postgres::create_postgres_storage(&url)
+                    mockpilot_storage::postgres::create_postgres_storage(url)
                         .await
-                        .map_err(|e| {
-                            anyhow::anyhow!("Failed to create PostgreSQL storage: {}", e)
+                        .map_err(|_| {
+                            anyhow::anyhow!("Failed to create PostgreSQL storage; check connection settings and database availability")
                         })?,
                 )
             }
             #[cfg(not(feature = "postgres"))]
             {
-                tracing::warn!("PostgreSQL support not compiled in (enable 'postgres' feature), falling back to in-memory");
-                Arc::new(create_memory_storage())
+                anyhow::bail!(
+                    "PostgreSQL support is not compiled in; rebuild with --features postgres"
+                );
             }
         }
     };
 
     // Load existing stubs into router
     let mut router = StubRouter::new();
-    if let Ok(stubs) = storage.stubs.get_all().await {
-        tracing::info!("Loaded {} existing stubs", stubs.len());
-        router.rebuild(&stubs);
-    }
+    let stubs = storage.stubs.get_all().await.map_err(|_| {
+        anyhow::anyhow!("Failed to load stored stubs; check database integrity and permissions")
+    })?;
+    tracing::info!("Loaded {} existing stubs", stubs.len());
+    router.rebuild(&stubs);
     let router = Arc::new(RwLock::new(router));
 
     tracing::info!("MockPilot v{}", env!("CARGO_PKG_VERSION"));
@@ -122,7 +124,7 @@ async fn run(
             config.recording.proxy_timeout_secs,
         ))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .map_err(|_| anyhow::anyhow!("Failed to initialize recording proxy HTTP client"))?;
 
     // Build both apps, then bind BOTH listeners before serving so we can signal
     // readiness accurately (a port-in-use failure surfaces as an error, not a
@@ -144,18 +146,20 @@ async fn run(
         admin_allowed_origins,
     );
 
-    let mock_listener = match tokio::net::TcpListener::bind(format!("{}:{}", mock_bind, mock_port))
-        .await
-    {
-        Ok(l) => l,
-        Err(e) => {
-            let msg = format!("Failed to bind mock server {}:{}: {}", mock_bind, mock_port, e);
-            if let Some(tx) = ready {
-                let _ = tx.send(Err(msg.clone()));
+    let mock_listener =
+        match tokio::net::TcpListener::bind(format!("{}:{}", mock_bind, mock_port)).await {
+            Ok(l) => l,
+            Err(e) => {
+                let msg = format!(
+                    "Failed to bind mock server {}:{}: {}",
+                    mock_bind, mock_port, e
+                );
+                if let Some(tx) = ready {
+                    let _ = tx.send(Err(msg.clone()));
+                }
+                return Err(anyhow::anyhow!(msg));
             }
-            return Err(anyhow::anyhow!(msg));
-        }
-    };
+        };
     let admin_listener =
         match tokio::net::TcpListener::bind(format!("{}:{}", admin_bind, admin_port)).await {
             Ok(l) => l,
@@ -180,7 +184,11 @@ async fn run(
     tracing::info!("Admin API listening on {}:{}", admin_bind, admin_port);
 
     tokio::try_join!(
-        async { axum::serve(mock_listener, mock_app).await.map_err(anyhow::Error::from) },
+        async {
+            axum::serve(mock_listener, mock_app)
+                .await
+                .map_err(anyhow::Error::from)
+        },
         async {
             axum::serve(admin_listener, admin_app)
                 .await
@@ -286,9 +294,9 @@ fn build_admin_app(
     // than 256 events behind, it gets a `{"type":"lagged","missed":N}` notice
     // (see ws_handler) rather than silently missing events.
     let (event_tx, _) = tokio::sync::broadcast::channel::<String>(256);
-    let plugin_registry = Arc::new(RwLock::new(
-        mockpilot_plugin::PluginRegistry::new("plugins"),
-    ));
+    let plugin_registry = Arc::new(RwLock::new(mockpilot_plugin::PluginRegistry::new(
+        "plugins",
+    )));
     let state = Arc::new(AdminState {
         storage,
         router,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
+import { AUTH_CHANGED, eventSocketUrl, getApiKey, requireAuthentication } from '../api/connection'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected'
 
@@ -17,7 +18,7 @@ export interface UseWebSocketOptions {
 
 export function useWebSocket(options: UseWebSocketOptions = {}) {
   const {
-    url = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:8081/ws`,
+    url = eventSocketUrl(),
     onMessage,
     eventFilter,
     enabled = true,
@@ -45,13 +46,11 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     }
 
     setStatus('connecting')
-    const wsUrl = eventFilter?.length
-      ? `${url}?events=${eventFilter.join(',')}`
-      : url
-
     let ws: WebSocket
     try {
-      ws = new WebSocket(wsUrl)
+      const wsUrl = new URL(url)
+      if (eventFilter?.length) wsUrl.searchParams.set('events', eventFilter.join(','))
+      ws = new WebSocket(wsUrl.toString())
     } catch {
       // WebSocket constructor can throw if URL is invalid
       setStatus('disconnected')
@@ -60,13 +59,22 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
     wsRef.current = ws
 
     ws.onopen = () => {
-      setStatus('connected')
-      reconnectAttemptRef.current = 0
+      // The server sends ready only after authentication succeeds.
     }
 
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(event.data) as WebSocketEvent
+        if (data.type === 'auth_required') {
+          ws.send(JSON.stringify({ type: 'authenticate', apiKey: getApiKey() }))
+          return
+        }
+        if (data.type === 'ready') {
+          setStatus('connected')
+          reconnectAttemptRef.current = 0
+          onMessageRef.current?.(data)
+          return
+        }
         setLastEvent(data)
         onMessageRef.current?.(data)
       } catch {
@@ -74,9 +82,13 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
       }
     }
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       setStatus('disconnected')
       wsRef.current = null
+      if (event.code === 4401) {
+        requireAuthentication()
+        return
+      }
       // Exponential backoff: 1s, 2s, 4s, 8s, 16s, 30s max
       const delay = Math.min(
         1000 * Math.pow(2, reconnectAttemptRef.current),
@@ -94,7 +106,13 @@ export function useWebSocket(options: UseWebSocketOptions = {}) {
 
   useEffect(() => {
     connect()
+    const reconnect = () => {
+      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current)
+      connect()
+    }
+    window.addEventListener(AUTH_CHANGED, reconnect)
     return () => {
+      window.removeEventListener(AUTH_CHANGED, reconnect)
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current)
         reconnectTimeoutRef.current = undefined

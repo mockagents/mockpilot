@@ -1,0 +1,17 @@
+{
+  "contractVersion": 1,
+  "createStub": {
+    "name": "Native HTTP example",
+    "request": { "method": "GET", "url": { "type": "UrlPath", "value": "/api/hello" } },
+    "response": { "status": 200, "headers": { "Content-Type": ["application/json"] }, "body": { "type": "Json", "value": { "message": "hello" } } }
+  },
+  "batchCreate": {
+    "stubs": [
+      { "request": { "method": "GET", "url": { "type": "UrlPath", "value": "/first" } }, "response": { "status": 200, "body": { "type": "Literal", "value": "first" } } },
+      { "request": { "method": "GET", "url": { "type": "UrlPath", "value": "/second" } }, "response": { "status": 201, "body": { "type": "Literal", "value": "second" } } }
+    ]
+  },
+  "openApiImport": {
+    "spec": "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"Fixture\",\"version\":\"1\"},\"paths\":{\"/imported\":{\"get\":{\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}"
+  }
+}

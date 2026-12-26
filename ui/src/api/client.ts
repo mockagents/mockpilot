@@ -1,12 +1,19 @@
 import type { StubMapping, ServeEvent, Scenario, VersionInfo, RecordingState } from './types'
-
-const BASE_URL = '/api'
+import { apiPath, getApiKey, requireAuthentication } from './connection'
 
 async function fetchJson<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+  const headers = new Headers(options?.headers)
+  headers.set('Content-Type', 'application/json')
+  const key = getApiKey()
+  if (key) headers.set('X-API-Key', key)
+  const res = await fetch(apiPath(path), {
     ...options,
+    headers,
   })
+  if (res.status === 401) {
+    requireAuthentication()
+    throw new Error('Enter a valid admin API key to connect.')
+  }
   if (!res.ok) {
     const text = await res.text()
     throw new Error(`${res.status}: ${text}`)
@@ -78,7 +85,8 @@ export async function resetScenario(name: string): Promise<void> {
 // === OpenAPI ===
 
 export async function importOpenApi(spec: string): Promise<{ stubsCreated: number; stubs: StubMapping[] }> {
-  return fetchJson('/openapi/import', { method: 'POST', body: JSON.stringify({ spec }) })
+  const result = await fetchJson<{ stubs_created: number; stubs: StubMapping[] }>('/openapi/import', { method: 'POST', body: JSON.stringify({ spec }) })
+  return { stubsCreated: result.stubs_created, stubs: result.stubs }
 }
 
 // === Recording ===
@@ -90,7 +98,7 @@ export async function startRecording(targetUrl: string, urlFilters: string[] = [
   })
 }
 
-export async function stopRecording(): Promise<{ stubsGenerated: number }> {
+export async function stopRecording(): Promise<{ message: string; interactionsCaptured: number }> {
   return fetchJson('/recording/stop', { method: 'POST' })
 }
 

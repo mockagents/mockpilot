@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+mod runtime;
+pub use runtime::{ConfigError, ConfigOverrides};
+
 /// MockPilot configuration — deliberately kept simple (<20 options).
 /// Contrast with WireMock's 60+ options and 880-line config builder.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MockPilotConfig {
     pub server: ServerConfig,
     pub tls: TlsConfig,
@@ -14,7 +17,7 @@ pub struct MockPilotConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     pub port: u16,
     pub admin_port: u16,
@@ -40,7 +43,7 @@ pub struct ServerConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TlsConfig {
     pub enabled: bool,
     pub cert: Option<String>,
@@ -48,14 +51,14 @@ pub struct TlsConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StorageConfig {
     pub backend: StorageBackend,
     pub path: String,
     pub postgres_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StorageBackend {
     Sqlite,
@@ -64,14 +67,14 @@ pub enum StorageBackend {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct JournalConfig {
     pub enabled: bool,
     pub max_entries: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RecordingConfig {
     pub sensitive_headers: Vec<String>,
     pub auto_deduplicate: bool,
@@ -83,7 +86,7 @@ pub struct RecordingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     pub enabled: bool,
 }
@@ -172,7 +175,9 @@ mod tests {
     fn test_recording_config_defaults() {
         let config = RecordingConfig::default();
         assert!(config.auto_deduplicate);
-        assert!(config.sensitive_headers.contains(&"Authorization".to_string()));
+        assert!(config
+            .sensitive_headers
+            .contains(&"Authorization".to_string()));
         assert!(config.sensitive_headers.contains(&"X-API-Key".to_string()));
         assert!(config.sensitive_headers.contains(&"Cookie".to_string()));
     }

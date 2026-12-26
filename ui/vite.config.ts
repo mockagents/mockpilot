@@ -2,7 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 
-export default defineConfig({
+export default defineConfig(({ command, isPreview }) => ({
+  base: command === 'build' || isPreview ? '/__admin/ui/' : '/',
   plugins: [react()],
   resolve: {
     alias: {
@@ -13,8 +14,9 @@ export default defineConfig({
     port: 3000,
     proxy: {
       '/api': {
-        target: 'http://localhost:8081',
+        target: process.env.MOCKPILOT_ADMIN_URL || 'http://127.0.0.1:8081',
         rewrite: (path) => path.replace(/^\/api/, ''),
+        ws: true,
       },
     },
   },
@@ -22,4 +24,4 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: true,
   },
-})
+}))

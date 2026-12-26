@@ -2,11 +2,7 @@ use anyhow::{Context, Result};
 use mockpilot_core::stub::StubMapping;
 use std::path::Path;
 
-pub async fn run(path: &str) -> Result<()> {
-    run_with_port(path, 8081).await
-}
-
-pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
+pub async fn run(path: &str, connection: &super::connection::AdminConnection) -> Result<()> {
     tracing::info!("Importing stubs from: {}", path);
 
     let dir = Path::new(path);
@@ -30,16 +26,14 @@ pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
                 }
             }
         }
+        files.sort();
         files
     };
 
     for file_path in &entries {
-        let content =
-            std::fs::read_to_string(file_path).context(format!("Failed to read {:?}", file_path))?;
-        let ext = file_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
+        let content = std::fs::read_to_string(file_path)
+            .context(format!("Failed to read {:?}", file_path))?;
+        let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
         let stubs: Vec<StubMapping> = match ext {
             "json" => {
@@ -47,8 +41,8 @@ pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
                 if let Ok(arr) = serde_json::from_str::<Vec<StubMapping>>(&content) {
                     arr
                 } else {
-                    let stub: StubMapping =
-                        serde_json::from_str(&content).context(format!("Failed to parse {:?}", file_path))?;
+                    let stub: StubMapping = serde_json::from_str(&content)
+                        .context(format!("Failed to parse {:?}", file_path))?;
                     vec![stub]
                 }
             }
@@ -56,8 +50,8 @@ pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
                 if let Ok(arr) = serde_yaml::from_str::<Vec<StubMapping>>(&content) {
                     arr
                 } else {
-                    let stub: StubMapping =
-                        serde_yaml::from_str(&content).context(format!("Failed to parse {:?}", file_path))?;
+                    let stub: StubMapping = serde_yaml::from_str(&content)
+                        .context(format!("Failed to parse {:?}", file_path))?;
                     vec![stub]
                 }
             }
@@ -74,8 +68,6 @@ pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
     }
 
     // POST to admin API
-    let url = format!("http://localhost:{}/stubs/batch", admin_port);
-    let client = reqwest::Client::new();
 
     #[derive(serde::Serialize)]
     struct BatchRequest {
@@ -83,8 +75,8 @@ pub async fn run_with_port(path: &str, admin_port: u16) -> Result<()> {
     }
 
     let stub_count = all_stubs.len();
-    let resp = client
-        .post(&url)
+    let resp = connection
+        .request(reqwest::Method::POST, "/stubs/batch")?
         .json(&BatchRequest { stubs: all_stubs })
         .send()
         .await
@@ -130,7 +122,11 @@ mod tests {
 
     #[test]
     fn test_parse_stub_array_json() {
-        let json = format!("[{}, {}]", stub_json("GET", "/api/one", 200), stub_json("POST", "/api/two", 201));
+        let json = format!(
+            "[{}, {}]",
+            stub_json("GET", "/api/one", 200),
+            stub_json("POST", "/api/two", 201)
+        );
         let stubs: Vec<StubMapping> = serde_json::from_str(&json).unwrap();
         assert_eq!(stubs.len(), 2);
         assert_eq!(stubs[0].response.status, 200);
@@ -155,13 +151,16 @@ mod tests {
     #[test]
     fn test_parse_stub_with_name_and_priority() {
         let id = uuid::Uuid::new_v4();
-        let json = format!(r#"{{
+        let json = format!(
+            r#"{{
             "id": "{}",
             "name": "my stub",
             "priority": 10,
             "request": {{ "method": "GET", "url": {{ "type": "Url", "value": "/test" }} }},
             "response": {{ "status": 204 }}
-        }}"#, id);
+        }}"#,
+            id
+        );
         let json = json.as_str();
         let stub: StubMapping = serde_json::from_str(json).unwrap();
         assert_eq!(stub.name, Some("my stub".to_string()));
@@ -172,7 +171,8 @@ mod tests {
     #[test]
     fn test_parse_yaml_single_stub() {
         let id = uuid::Uuid::new_v4();
-        let yaml = format!(r#"
+        let yaml = format!(
+            r#"
 id: "{}"
 request:
   method: GET
@@ -181,7 +181,9 @@ request:
     value: /api/yaml
 response:
   status: 200
-"#, id);
+"#,
+            id
+        );
         let stub: StubMapping = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(stub.response.status, 200);
     }
@@ -190,7 +192,8 @@ response:
     fn test_parse_yaml_stub_array() {
         let id1 = uuid::Uuid::new_v4();
         let id2 = uuid::Uuid::new_v4();
-        let yaml = format!(r#"
+        let yaml = format!(
+            r#"
 - id: "{}"
   request:
     method: GET
@@ -207,7 +210,9 @@ response:
       value: /two
   response:
     status: 201
-"#, id1, id2);
+"#,
+            id1, id2
+        );
         let stubs: Vec<StubMapping> = serde_yaml::from_str(&yaml).unwrap();
         assert_eq!(stubs.len(), 2);
     }

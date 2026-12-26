@@ -1,84 +1,67 @@
 # Configuration
 
-MockPilot can be configured through CLI arguments, environment variables, or a configuration file.
+`mockpilot start` resolves configuration in this order, from lowest to highest priority:
 
-## CLI Arguments
+1. Built-in defaults.
+2. The selected TOML file.
+3. `MOCKPILOT_*` environment variables.
+4. Options explicitly passed to `mockpilot start`.
 
-```bash
-mockpilot start [OPTIONS]
+An omitted CLI option preserves the file or environment value. The file is selected by `--config <PATH>`, then `MOCKPILOT_CONFIG`, then `mockpilot.toml` in the current working directory. A missing default file is allowed; a missing explicitly selected file is an error. Relative paths, including the SQLite path, are relative to the process working directory. Invalid values and unknown TOML fields fail startup.
 
-Options:
-  -p, --port <PORT>              Mock server port [default: 8080] [env: MOCKPILOT_PORT]
-  -a, --admin-port <ADMIN_PORT>  Admin API port [default: 8081] [env: MOCKPILOT_ADMIN_PORT]
-  -b, --bind <BIND>              Mock server bind address [default: 0.0.0.0] [env: MOCKPILOT_BIND]
-      --admin-bind <ADDR>        Admin API bind address [default: 127.0.0.1] [env: MOCKPILOT_ADMIN_BIND]
-      --admin-api-key <KEY>      Optional admin API key [env: MOCKPILOT_ADMIN_API_KEY]
-```
+The standalone `mockpilot-server` binary uses the same file and environment loading. Library and desktop callers that supply a `MockPilotConfig` directly control their own configuration; they do not automatically load this CLI configuration.
 
-> **Security defaults:** the mock server binds to all interfaces (`0.0.0.0`) so your
-> app-under-test and other containers can reach it, but the **admin API binds to
-> `127.0.0.1` (localhost only)** because it is powerful and unauthenticated by
-> default. See [Security](security.md) before exposing it.
-
-## Environment Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MOCKPILOT_PORT` | Port for the mock server | `8080` |
-| `MOCKPILOT_ADMIN_PORT` | Port for the admin API | `8081` |
-| `MOCKPILOT_BIND` | Bind address for the mock server | `0.0.0.0` |
-| `MOCKPILOT_ADMIN_BIND` | Bind address for the admin API (localhost-only by default) | `127.0.0.1` |
-| `MOCKPILOT_ADMIN_API_KEY` | If set, admin requests must present this key (see [Security](security.md)) | (none) |
-| `MOCKPILOT_ADMIN_ALLOWED_ORIGINS` | Comma-separated CORS origins for the admin API; empty = permissive | (none) |
-| `MOCKPILOT_STORAGE_BACKEND` | Storage backend: `sqlite`, `postgres`, or `memory` | `sqlite` |
-| `MOCKPILOT_STORAGE_PATH` | Path to SQLite database file | `mockpilot.db` |
-| `MOCKPILOT_POSTGRES_URL` | PostgreSQL connection string | (none) |
-
-### Example: SQLite storage (default)
+## Server options
 
 ```bash
-MOCKPILOT_PORT=8080 \
-MOCKPILOT_ADMIN_PORT=8081 \
-MOCKPILOT_STORAGE_BACKEND=sqlite \
-MOCKPILOT_STORAGE_PATH=./data/mockpilot.db \
-mockpilot start
+mockpilot start --config ./mockpilot.toml --port 9090 --admin-port 9091
 ```
 
-### Example: PostgreSQL storage
+| CLI option | Environment variable | Default |
+|------------|----------------------|---------|
+| `--config <PATH>` | `MOCKPILOT_CONFIG` | `./mockpilot.toml`, if present |
+| `-p, --port <PORT>` | `MOCKPILOT_PORT` | `8080` |
+| `-a, --admin-port <PORT>` | `MOCKPILOT_ADMIN_PORT` | `8081` |
+| `-b, --bind <ADDR>` | `MOCKPILOT_BIND` | `0.0.0.0` |
+| `--admin-bind <ADDR>` | `MOCKPILOT_ADMIN_BIND` | `127.0.0.1` |
+| `--admin-api-key <KEY>` | `MOCKPILOT_ADMIN_API_KEY` | Unset |
+| `--admin-allowed-origins <ORIGINS>` | `MOCKPILOT_ADMIN_ALLOWED_ORIGINS` | Empty, permissive CORS |
+| `--storage-backend <BACKEND>` | `MOCKPILOT_STORAGE_BACKEND` | `sqlite` |
+| `--storage-path <PATH>` | `MOCKPILOT_STORAGE_PATH` | `mockpilot.db` |
+| `--postgres-url <URL>` | `MOCKPILOT_POSTGRES_URL` | Unset |
+| `--journal-max-entries <COUNT>` | `MOCKPILOT_JOURNAL_MAX_ENTRIES` | `10000` |
 
-```bash
-MOCKPILOT_STORAGE_BACKEND=postgres \
-MOCKPILOT_POSTGRES_URL=postgresql://user:pass@localhost:5432/mockpilot \
-mockpilot start
-```
+Allowed storage backends are `sqlite`, `postgres`, and `memory`. CORS origins are comma-separated exact origins, for example `http://localhost:5173,https://mockpilot.example.com`; do not include a trailing slash, path, credentials, or query. A CORS restriction does not replace API authentication.
 
-### Example: In-memory storage (no persistence)
+These additional environment settings have no dedicated start option:
 
-```bash
-MOCKPILOT_STORAGE_BACKEND=memory mockpilot start
-```
+| Environment variable | TOML field | Default |
+|----------------------|------------|---------|
+| `MOCKPILOT_PROXY_CONNECT_TIMEOUT_SECS` | `recording.proxy_connect_timeout_secs` | `5` |
+| `MOCKPILOT_PROXY_TIMEOUT_SECS` | `recording.proxy_timeout_secs` | `30` |
+| `MOCKPILOT_JOURNAL_ENABLED` | `journal.enabled` | `true`; disabling is unsupported |
+| `MOCKPILOT_UI_ENABLED` | `ui.enabled` | `true`; disabling is unsupported |
+| `MOCKPILOT_TLS_ENABLED` | `tls.enabled` | `false`; enabling is unsupported |
 
-## Configuration File
+Boolean environment values use `true` or `false`. Journal capacity and proxy timeouts must be greater than zero. Unsupported switches fail startup rather than being ignored.
 
-MockPilot supports a TOML configuration file. By default, it looks for `mockpilot.toml` in the current directory.
+## Configuration file
+
+This example lists the supported sections and their default values. Keep API keys and database credentials out of committed configuration; supply them through the environment when needed.
 
 ```toml
 [server]
 port = 8080
 admin_port = 8081
-bind = "0.0.0.0"          # mock server interface
-admin_bind = "127.0.0.1"  # admin API interface (localhost-only by default)
-# admin_api_key = "change-me"  # require this key on admin requests when set
-
-[tls]
-enabled = false
-# cert = "/path/to/cert.pem"
-# key = "/path/to/key.pem"
+bind = "0.0.0.0"
+admin_bind = "127.0.0.1"
+admin_allowed_origins = []
+# admin_api_key is optional; prefer MOCKPILOT_ADMIN_API_KEY
 
 [storage]
-backend = "sqlite"    # "sqlite", "postgres", or "memory"
+backend = "sqlite"
 path = "mockpilot.db"
-# postgres_url = "postgresql://user:pass@localhost:5432/mockpilot"
+# postgres_url is required for postgres; prefer MOCKPILOT_POSTGRES_URL
 
 [journal]
 enabled = true
@@ -87,96 +70,77 @@ max_entries = 10000
 [recording]
 sensitive_headers = ["Authorization", "X-API-Key", "Cookie"]
 auto_deduplicate = true
-proxy_connect_timeout_secs = 5   # connect timeout for the recording proxy
-proxy_timeout_secs = 30          # overall request timeout for the recording proxy
+proxy_connect_timeout_secs = 5
+proxy_timeout_secs = 30
 
 [ui]
 enabled = true
+
+[tls]
+enabled = false
 ```
 
-## Configuration Sections
+`tls.enabled = true`, `ui.enabled = false`, and `journal.enabled = false` are not implemented and are rejected. The reserved `tls.cert` and `tls.key` fields do not enable HTTPS. Use a trusted TLS reverse proxy when HTTPS is required.
 
-### Server
+The recording header list and deduplication setting are configurable through TOML. Header exclusion combines this list with per-session sensitive headers; see [Recording](recording-playback.md). Current deduplication compares method, path, and body; query and header differences do not create distinct signatures. Proxy connect and overall request timeouts bound forwarding requests.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `port` | u16 | `8080` | Port for the mock server that receives application requests |
-| `admin_port` | u16 | `8081` | Port for the admin API used for managing stubs |
-| `bind` | String | `"0.0.0.0"` | Network interface for the **mock** server |
-| `admin_bind` | String | `"127.0.0.1"` | Network interface for the **admin** API. Localhost-only by default — see [Security](security.md) |
-| `admin_api_key` | String | (none) | When set, every admin request must present this key via `X-API-Key` or `Authorization: Bearer <key>` (`/health` and `/version` are exempt) |
-| `admin_allowed_origins` | Vec\<String\> | `[]` | Allowed CORS origins for the admin API. Empty = permissive (any origin); set to restrict cross-origin browser access |
+`journal.max_entries` controls HTTP journal pruning. WebSocket journal retention does not yet apply the same limit.
 
-### TLS
+## Admin access and dashboard
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `false` | Enable HTTPS for the mock server |
-| `cert` | String | (none) | Path to the TLS certificate file (PEM format) |
-| `key` | String | (none) | Path to the TLS private key file (PEM format) |
+The mock listener defaults to all interfaces (`0.0.0.0:8080`). The admin listener defaults to localhost (`127.0.0.1:8081`) and has no API key until one is configured. See [Security](security.md) before exposing admin access.
 
-### Storage
+With `MOCKPILOT_ADMIN_API_KEY` set, admin APIs require `X-API-Key: <key>` or `Authorization: Bearer <key>`. Keys must be nonempty printable ASCII with no whitespace. `/health`, `/version`, and the dashboard shell and assets under `/__admin/ui/` remain public so the sign-in form can load. The dashboard requests protected API data only with the entered key.
 
-MockPilot supports three storage backends:
+Open `http://127.0.0.1:8081/__admin/ui/` and enter the key in the sidebar. It is stored in `sessionStorage` for that tab, never in the URL. Dashboard API and WebSocket connections use the same origin and port as the page. Browser WebSockets authenticate in their first message within five seconds; header-authenticated API clients remain supported.
 
-| Backend | Persistence | Best For |
-|---------|-------------|----------|
-| **SQLite** (default) | Yes | Development, CI, single-instance deployments |
-| **PostgreSQL** | Yes | Production, multi-instance deployments |
-| **Memory** | No | Tests, ephemeral mocks |
+For UI development, `npm run dev` in `ui` proxies `/api` and WebSocket requests to `http://127.0.0.1:8081`. Set `MOCKPILOT_ADMIN_URL` when starting Vite to use another admin origin.
 
-**SQLite features:**
-- WAL (Write-Ahead Logging) mode for concurrent reads
-- Connection pooling via r2d2
-- Indexed queries on url_path, method, timestamp, and stub_id
-- Automatic schema migration on startup
-- Batch transaction support
-- Auto-eviction of old journal entries
+## Import and export clients
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `backend` | String | `"sqlite"` | Storage backend to use |
-| `path` | String | `"mockpilot.db"` | Path to the SQLite database file |
-| `postgres_url` | String | (none) | PostgreSQL connection URL |
+`mockpilot import` and `mockpilot export` connect to an already running admin API. They do not load server TOML settings or infer an admin URL from `MOCKPILOT_ADMIN_PORT`.
 
-### Journal
+| Client option | Environment variable | Default |
+|---------------|----------------------|---------|
+| `--admin-url <URL>` | `MOCKPILOT_ADMIN_URL` | `http://127.0.0.1:8081` |
+| `--admin-api-key <KEY>` | `MOCKPILOT_ADMIN_API_KEY` | Unset |
+| `--timeout-secs <SECONDS>` | None | `30` |
 
-The request journal records every incoming request and the matched response for debugging and verification.
+Explicit client options override environment values. URLs must use HTTP or HTTPS without embedded credentials, queries, or fragments. A reverse-proxy base path is supported, for example `https://mockpilot.example.com/admin`. Redirects are not followed. The request timeout must be greater than zero.
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `true` | Enable request journal recording |
-| `max_entries` | u64 | `10000` | Maximum number of journal entries to keep |
+```bash
+# Set MOCKPILOT_ADMIN_API_KEY in your environment for a protected server.
+mockpilot import ./stubs --admin-url http://127.0.0.1:9091 --timeout-secs 10
+mockpilot export --output stubs.json --admin-url http://127.0.0.1:9091
+```
 
-### Recording
+Import accepts a JSON or YAML file, or the JSON/YAML files directly inside a directory. Files contain a native HTTP stub or an array of native HTTP stubs. Export writes the HTTP stub collection as a JSON array; these commands do not export other protocol stub collections or the journal.
 
-The recording engine captures real API interactions and converts them to stubs.
+## Storage and persistence
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `sensitive_headers` | Vec\<String\> | `["Authorization", "X-API-Key", "Cookie"]` | Headers to exclude from recorded stubs (callers can add more per-session — see [Recording](recording-playback.md)) |
-| `auto_deduplicate` | bool | `true` | Skip recording duplicate method+path+body combinations |
-| `proxy_connect_timeout_secs` | u64 | `5` | Connect timeout for the recording proxy HTTP client |
-| `proxy_timeout_secs` | u64 | `30` | Overall request timeout for the recording proxy (prevents a slow/unreachable target from hanging requests) |
+| Backend | Persistence | Requirements and intended use |
+|---------|-------------|-------------------------------|
+| SQLite (default) | Local database file | Development, CI, and one server instance |
+| PostgreSQL | PostgreSQL database | A build with the `postgres` feature and an explicit connection URL |
+| Memory | None | Disposable tests and ephemeral mocks |
 
-### UI
+```bash
+# A disposable server
+mockpilot start --storage-backend memory
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `true` | Serve the built-in web dashboard at `/__admin/ui` |
+# A selected SQLite file; create its parent directory first
+mockpilot start --storage-path ./data/mockpilot.db
 
-## Dual-Port Architecture
+# Build the CLI with PostgreSQL support
+cargo build --release -p mockpilot-cli --features postgres
+# Set MOCKPILOT_POSTGRES_URL in your environment, then run that binary
+target/release/mockpilot start --storage-backend postgres
+```
 
-MockPilot runs two separate HTTP servers:
+Selecting PostgreSQL without compiled support or a valid connection URL fails startup; it does not fall back to memory. A PostgreSQL URL must use `postgres://` or `postgresql://` and include a host. The packaged image's enabled features depend on its build; do not assume every release artifact includes PostgreSQL.
 
-1. **Mock port (default 8080)** -- Receives application traffic and returns stubbed responses. This is the port your application under test should point to.
+SQLite and PostgreSQL have stores for HTTP, SSE, WebSocket, GraphQL and gRPC stubs, scenarios, the journal, and contracts. HTTP routing indexes are rebuilt from storage at startup. Multiple servers sharing PostgreSQL do not synchronize their in-memory routing indexes, so coherent multi-instance operation is not currently supported. Memory storage loses all data when the process stops.
 
-2. **Admin port (default 8081)** -- Provides the REST API for managing stubs, viewing the journal, importing OpenAPI specs, and controlling scenarios. The web UI is also served from this port.
+## Ports
 
-This separation ensures that admin traffic never interferes with mock traffic and vice versa.
-
-## Persistence
-
-With SQLite or PostgreSQL storage, **all stub types are persisted** across restarts — HTTP stubs plus SSE, WebSocket, GraphQL, and gRPC stubs, scenarios, the journal, and contracts. When the server starts, it loads existing stubs from the database and rebuilds the in-memory trie index for fast routing.
-
-With in-memory storage, all data is lost when the server stops. This is useful for running tests where you want a clean state each time.
+The mock port receives requests from the application under test. The admin port manages stubs, journal, scenarios, recording and other administration, and serves the dashboard. Separate listeners keep these routes apart; they still share process resources and storage.

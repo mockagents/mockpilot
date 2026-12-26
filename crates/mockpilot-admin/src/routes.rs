@@ -42,8 +42,21 @@ pub struct AdminState {
     pub admin_allowed_origins: Vec<String>,
 }
 
-/// Auth middleware: when an admin API key is configured, require it on every
-/// request except `/health` and `/version` (so healthchecks keep working).
+/// Read header credentials without copying them into URLs or diagnostics.
+pub(crate) fn provided_api_key(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| {
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+        })
+}
+
+/// The static UI shell is public so users can enter their key. API access still
+/// requires header auth. Browser WebSockets authenticate before subscribing.
 async fn require_api_key(
     axum::extract::State(state): axum::extract::State<Arc<AdminState>>,
     req: axum::extract::Request,
@@ -56,16 +69,24 @@ async fn require_api_key(
     if path == "/health" || path == "/version" {
         return Ok(next.run(req).await);
     }
-    let provided = req
-        .headers()
-        .get("x-api-key")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            req.headers()
-                .get(axum::http::header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.strip_prefix("Bearer "))
-        });
+    let read_only =
+        req.method() == axum::http::Method::GET || req.method() == axum::http::Method::HEAD;
+    if read_only && (path == "/__admin/ui" || path.starts_with("/__admin/ui/")) {
+        return Ok(next.run(req).await);
+    }
+    if req.method() == axum::http::Method::GET
+        && path == "/ws"
+        && req
+            .headers()
+            .get(axum::http::header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+    {
+        // WebSocketUpgrade validates the remaining upgrade headers. The socket
+        // handler then enforces the credential before forwarding any event.
+        return Ok(next.run(req).await);
+    }
+    let provided = provided_api_key(req.headers());
     match provided {
         Some(p) if p == expected => Ok(next.run(req).await),
         _ => Err(axum::http::StatusCode::UNAUTHORIZED),
@@ -103,10 +124,7 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
             "/recording/start",
             post(handlers::recording::start_recording),
         )
-        .route(
-            "/recording/stop",
-            post(handlers::recording::stop_recording),
-        )
+        .route("/recording/stop", post(handlers::recording::stop_recording))
         .route(
             "/recording/status",
             get(handlers::recording::recording_status),
@@ -155,10 +173,7 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         // gRPC stubs
         .route("/grpc/stubs", get(handlers::grpc_stubs::list_grpc_stubs))
         .route("/grpc/stubs", post(handlers::grpc_stubs::create_grpc_stub))
-        .route(
-            "/grpc/stubs/{id}",
-            get(handlers::grpc_stubs::get_grpc_stub),
-        )
+        .route("/grpc/stubs/{id}", get(handlers::grpc_stubs::get_grpc_stub))
         .route(
             "/grpc/stubs/{id}",
             put(handlers::grpc_stubs::update_grpc_stub),
@@ -168,8 +183,14 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
             delete(handlers::grpc_stubs::delete_grpc_stub),
         )
         // GraphQL stubs
-        .route("/graphql/stubs", get(handlers::graphql_stubs::list_graphql_stubs))
-        .route("/graphql/stubs", post(handlers::graphql_stubs::create_graphql_stub))
+        .route(
+            "/graphql/stubs",
+            get(handlers::graphql_stubs::list_graphql_stubs),
+        )
+        .route(
+            "/graphql/stubs",
+            post(handlers::graphql_stubs::create_graphql_stub),
+        )
         .route(
             "/graphql/stubs/{id}",
             delete(handlers::graphql_stubs::delete_graphql_stub),
@@ -189,6 +210,7 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         .route("/ws", get(crate::websocket::ws_handler))
         // Embedded UI
         .route("/__admin/ui", get(handlers::ui::serve_ui_index))
+        .route("/__admin/ui/", get(handlers::ui::serve_ui_index))
         .route("/__admin/ui/{*path}", get(handlers::ui::serve_ui_assets))
         // Cap request bodies (e.g. /stubs/batch, /openapi/import) so a huge
         // payload can't exhaust process memory. 16 MiB covers large specs.
@@ -200,4 +222,87 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         ))
         .layer(build_cors(&state.admin_allowed_origins))
         .with_state(state)
+}
+
+#[cfg(test)]
+pub(crate) mod auth_tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt;
+    pub(crate) fn state(key: Option<&str>) -> Arc<AdminState> {
+        let (event_tx, _) = tokio::sync::broadcast::channel(16);
+        Arc::new(AdminState {
+            storage: Arc::new(mockpilot_storage::memory::create_memory_storage()),
+            router: Arc::new(RwLock::new(StubRouter::new())),
+            recording_state: Arc::new(RwLock::new(RecordingState::stopped())),
+            recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
+            event_tx,
+            plugin_registry: Arc::new(RwLock::new(PluginRegistry::new("plugins"))),
+            admin_api_key: key.map(str::to_owned),
+            admin_allowed_origins: vec![],
+        })
+    }
+    #[tokio::test]
+    async fn public_shell_does_not_expose_protected_api() {
+        let app = admin_router(state(Some("test-key")));
+        for path in [
+            "/health",
+            "/version",
+            "/__admin/ui",
+            "/__admin/ui/",
+            "/__admin/ui/stubs",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_ne!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        for (method, path) in [
+            ("GET", "/stubs"),
+            ("GET", "/journal"),
+            ("GET", "/ws"),
+            ("GET", "/__admin/uievil"),
+            ("POST", "/reset?confirm=true"),
+            ("POST", "/__admin/ui"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::UNAUTHORIZED,
+                "{method} {path}"
+            );
+        }
+        for (name, value) in [
+            ("X-API-Key", "test-key"),
+            ("Authorization", "Bearer test-key"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/stubs")
+                        .header(name, value)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+    }
 }

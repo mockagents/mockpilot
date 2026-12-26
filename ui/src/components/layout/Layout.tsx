@@ -1,5 +1,6 @@
 import { Outlet, NavLink } from 'react-router-dom'
 import { LayoutDashboard, FileJson, ScrollText, Upload, Settings, Zap } from 'lucide-react'
+import AdminConnection from './AdminConnection'
 
 const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
@@ -37,6 +38,7 @@ export default function Layout() {
             </NavLink>
           ))}
         </nav>
+        <AdminConnection />
         <div className="p-3 border-t border-gray-700 text-xs text-gray-500">
           MockPilot v0.1.0
         </div>

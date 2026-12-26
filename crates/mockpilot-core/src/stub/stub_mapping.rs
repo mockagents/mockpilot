@@ -12,6 +12,9 @@ pub type StubId = Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StubMapping {
+    // Omitted identifiers in create/import requests are assigned by the admin
+    // handler. Explicit identifiers remain supported for export/import round trips.
+    #[serde(default)]
     pub id: StubId,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -271,7 +274,9 @@ mod tests {
 
         let response = ResponseDefinition {
             status: 201,
-            body: Some(ResponseBody::Json(serde_json::json!({"id": 1, "name": "John"}))),
+            body: Some(ResponseBody::Json(
+                serde_json::json!({"id": 1, "name": "John"}),
+            )),
             headers: {
                 let mut h = HashMap::new();
                 h.insert(
@@ -305,7 +310,10 @@ mod tests {
         assert_eq!(file_body.first_unsupported(), Some("ResponseBody::File"));
 
         let lognormal = ResponseDefinition {
-            delay: Some(DelaySpec::LogNormal { median: 1.0, sigma: 0.5 }),
+            delay: Some(DelaySpec::LogNormal {
+                median: 1.0,
+                sigma: 0.5,
+            }),
             ..Default::default()
         };
         assert_eq!(lognormal.first_unsupported(), Some("DelaySpec::LogNormal"));
@@ -333,7 +341,10 @@ mod tests {
         let combined = ResponseDefinition {
             fault: Some(FaultType::EmptyResponse),
             proxy_base_url: Some("http://example.com".into()),
-            delay: Some(DelaySpec::LogNormal { median: 1.0, sigma: 0.5 }),
+            delay: Some(DelaySpec::LogNormal {
+                median: 1.0,
+                sigma: 0.5,
+            }),
             ..Default::default()
         };
         assert_eq!(
@@ -344,6 +355,9 @@ mod tests {
                 "DelaySpec::LogNormal"
             ]
         );
-        assert_eq!(combined.first_unsupported(), Some("fault (fault injection)"));
+        assert_eq!(
+            combined.first_unsupported(),
+            Some("fault (fault injection)")
+        );
     }
 }
