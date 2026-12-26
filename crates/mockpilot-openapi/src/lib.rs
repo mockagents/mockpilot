@@ -1,4 +1,5 @@
 mod generator;
+mod parameters;
 mod parser;
 
 pub use generator::StubGenerator;
@@ -11,6 +12,8 @@ use thiserror::Error;
 pub enum OpenApiError {
     #[error("Parse error: {0}")]
     ParseError(String),
+    #[error("Unsupported or invalid OpenAPI parameter: {0}")]
+    ParameterError(String),
     #[error("IO error: {0}")]
     IoError(#[from] std::io::Error),
     #[error("YAML error: {0}")]
@@ -23,8 +26,7 @@ pub enum OpenApiError {
 /// Supports both JSON and YAML formats.
 pub fn import_from_string(spec_content: &str) -> Result<Vec<StubMapping>, OpenApiError> {
     let api = OpenApiParser::parse(spec_content)?;
-    let stubs = StubGenerator::generate(&api);
-    Ok(stubs)
+    StubGenerator::try_generate(&api)
 }
 
 /// Import from a file path.

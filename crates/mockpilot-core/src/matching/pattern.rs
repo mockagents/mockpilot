@@ -99,6 +99,31 @@ impl StringPattern {
     /// Returns a MatchResult with distance and explanation.
     pub fn matches(&self, value: Option<&str>) -> MatchResult {
         match self {
+            StringPattern::And(patterns) => {
+                for pattern in patterns {
+                    let result = pattern.matches(value);
+                    if !result.is_exact {
+                        return result;
+                    }
+                }
+                MatchResult::exact()
+            }
+            StringPattern::Or(patterns) => {
+                for pattern in patterns {
+                    let result = pattern.matches(value);
+                    if result.is_exact {
+                        return result;
+                    }
+                }
+                MatchResult::no_match("None of the OR patterns matched")
+            }
+            StringPattern::Not(pattern) => {
+                if pattern.matches(value).is_exact {
+                    MatchResult::no_match("NOT pattern: inner pattern matched when it shouldn't")
+                } else {
+                    MatchResult::exact()
+                }
+            }
             StringPattern::Absent => {
                 if value.is_none() {
                     MatchResult::exact_with_explanation("Value is absent as expected")
@@ -239,37 +264,12 @@ impl StringPattern {
                 }
             }
 
-            StringPattern::And(patterns) => {
-                for p in patterns {
-                    let result = p.matches(Some(value));
-                    if !result.is_exact {
-                        return result;
-                    }
-                }
-                MatchResult::exact()
-            }
-
-            StringPattern::Or(patterns) => {
-                for p in patterns {
-                    let result = p.matches(Some(value));
-                    if result.is_exact {
-                        return result;
-                    }
-                }
-                MatchResult::no_match("None of the OR patterns matched")
-            }
-
-            StringPattern::Not(pattern) => {
-                let result = pattern.matches(Some(value));
-                if result.is_exact {
-                    MatchResult::no_match("NOT pattern: inner pattern matched when it shouldn't")
-                } else {
-                    MatchResult::exact()
-                }
-            }
-
             // Patterns handled in the outer matches() method
-            StringPattern::Absent | StringPattern::Present => unreachable!(),
+            StringPattern::Absent
+            | StringPattern::Present
+            | StringPattern::And(_)
+            | StringPattern::Or(_)
+            | StringPattern::Not(_) => unreachable!(),
 
             // TODO: implement remaining patterns
             _ => MatchResult::no_match("Pattern type not yet implemented"),
@@ -436,6 +436,37 @@ fn json_equal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_combinators_evaluate_absent_values() {
+        let optional = StringPattern::Or(vec![
+            StringPattern::Absent,
+            StringPattern::EqualTo("yes".into()),
+        ]);
+        let not_present = StringPattern::Not(Box::new(StringPattern::Present));
+        let absent_and_not_present =
+            StringPattern::And(vec![StringPattern::Absent, not_present.clone()]);
+        for (value, optional_expected, absent_expected) in [
+            (None, true, true),
+            (Some("yes"), true, false),
+            (Some("no"), false, false),
+            (Some(""), false, false),
+        ] {
+            assert_eq!(optional.matches(value).is_exact, optional_expected);
+            assert_eq!(not_present.matches(value).is_exact, absent_expected);
+            assert_eq!(
+                absent_and_not_present.matches(value).is_exact,
+                absent_expected
+            );
+        }
+        assert!(StringPattern::And(vec![]).matches(None).is_exact);
+        assert!(!StringPattern::Or(vec![]).matches(None).is_exact);
+        assert!(
+            StringPattern::Not(Box::new(optional))
+                .matches(Some("no"))
+                .is_exact
+        );
+    }
 
     #[test]
     fn first_unsupported_detects_unimplemented_variants() {
