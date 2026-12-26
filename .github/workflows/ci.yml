@@ -133,6 +133,20 @@ jobs:
           --admin-url http://127.0.0.1:18081 --mock-url http://127.0.0.1:18080
           --api-key ci-fixture-key --repeat 2
           2>&1 | tee target/packaged-validation/smoke.log
+      - name: Seed every packaged storage adapter for reset qualification
+        run: >-
+          python scripts/verify_storage_persistence.py
+          --admin-url http://127.0.0.1:18081 --mock-url http://127.0.0.1:18080
+          --api-key ci-fixture-key --owned-disposable-server --stage seed
+          --snapshot target/packaged-validation/storage-before.json
+          2>&1 | tee target/packaged-validation/storage-seed.log
+      - name: Verify confirmed reset clears all stores and resets retained scenarios
+        run: >-
+          python scripts/verify_storage_persistence.py
+          --admin-url http://127.0.0.1:18081 --mock-url http://127.0.0.1:18080
+          --api-key ci-fixture-key --owned-disposable-server --stage reset
+          --snapshot target/packaged-validation/storage-before.json
+          2>&1 | tee target/packaged-validation/storage-reset.log
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

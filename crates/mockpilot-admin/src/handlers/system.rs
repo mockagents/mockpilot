@@ -51,10 +51,27 @@ pub async fn reset_all(
         tracing::warn!("Rejected POST /reset without ?confirm=true");
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "POST /reset deletes all stubs, journal entries, and scenario state; \
+            "POST /reset deletes all stubs, contracts, and journal entries, and resets scenario state; \
              pass ?confirm=true to confirm",
         ));
     }
+    // Use the existing contract-store interface, and surface failures before
+    // changing the mock router or its stubs. This reset is not a transaction.
+    let contracts = state
+        .storage
+        .contracts
+        .get_all()
+        .await
+        .map_err(|_| ApiError::internal())?;
+    for contract in contracts {
+        state
+            .storage
+            .contracts
+            .delete(&contract.id)
+            .await
+            .map_err(|_| ApiError::internal())?;
+    }
+
     state
         .storage
         .stubs
@@ -74,8 +91,8 @@ pub async fn reset_all(
         .await
         .map_err(|_| ApiError::internal())?;
 
-    // Also clear the other protocol stub stores and contracts so /reset truly
-    // returns the server to a clean state (MP-041).
+    // Clear the remaining protocol stub stores (MP-041). Scenario definitions
+    // are retained above, with their current state reset to Started.
     state
         .storage
         .sse_stubs

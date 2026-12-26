@@ -96,6 +96,19 @@ Open `http://127.0.0.1:8081/__admin/ui/` and enter the key in the sidebar. It is
 
 For UI development, `npm run dev` in `ui` proxies `/api` and WebSocket requests to `http://127.0.0.1:8081`. Set `MOCKPILOT_ADMIN_URL` when starting Vite to use another admin origin.
 
+## Reset scope
+
+`POST /reset?confirm=true` is a destructive admin operation. It requires the configured admin API key; omitting `confirm=true` returns an error without resetting data.
+
+| State | Effect of a successful confirmed reset |
+|-------|---------------------------------------|
+| HTTP, SSE, WebSocket, GraphQL and gRPC stub definitions | Deleted |
+| Contracts | Deleted |
+| Request journal | Cleared |
+| Scenario definitions, states and transitions | Retained; each scenario's current state returns to the initial `Started` state |
+
+Recording sessions are not stopped by this endpoint. Stop recording through its controls and pause mock/admin writes before resetting. Atomic isolation from concurrent requests or recordings and recovery after a partial storage failure remain open; see `BACKLOG.md` in the source repository.
+
 ## Import and export clients
 
 `mockpilot import` and `mockpilot export` connect to an already running admin API. They do not load server TOML settings or infer an admin URL from `MOCKPILOT_ADMIN_PORT`.

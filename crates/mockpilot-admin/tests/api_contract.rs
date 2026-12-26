@@ -5,12 +5,19 @@ use axum::{
 };
 use mockpilot_admin::routes::{admin_router, AdminState};
 use mockpilot_core::{
+    contract::Contract,
     matching::StubRouter,
     recording::{RecordingProcessor, RecordingState},
+    scenario::Scenario,
     stub::{FaultType, StubMapping},
 };
 use mockpilot_plugin::PluginRegistry;
-use mockpilot_storage::memory::create_memory_storage;
+use mockpilot_storage::{
+    memory::create_memory_storage,
+    sqlite::create_sqlite_storage,
+    traits::{StorageError, StorageResult},
+    ContractStore, Storage,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
@@ -23,9 +30,12 @@ fn fixture(name: &str) -> Value {
     fixtures[name].clone()
 }
 fn application() -> (Router, Arc<AdminState>) {
+    application_with_storage(create_memory_storage())
+}
+fn application_with_storage(storage: Storage) -> (Router, Arc<AdminState>) {
     let (event_tx, _) = broadcast::channel(16);
     let state = Arc::new(AdminState {
-        storage: Arc::new(create_memory_storage()),
+        storage: Arc::new(storage),
         router: Arc::new(RwLock::new(StubRouter::new())),
         recording_state: Arc::new(RwLock::new(RecordingState::stopped())),
         recording_processor: Arc::new(RwLock::new(RecordingProcessor::new(vec![], true))),
@@ -171,4 +181,177 @@ async fn openapi_envelope_and_result_casing_match_native_contract() {
     assert_eq!(status, StatusCode::CREATED, "{result}");
     assert_eq!(result["stubs_created"], 1);
     assert_eq!(state.storage.stubs.get_all().await.unwrap().len(), 1);
+}
+
+async fn assert_confirmed_reset_clears_contracts_and_retains_initial_scenarios(
+    app: &Router,
+    state: &Arc<AdminState>,
+) {
+    let (status, stub) = call(app, "POST", "/stubs", fixture("createStub")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut contracts = Vec::new();
+    for name in ["Consumer one", "Consumer two"] {
+        let (status, contract) = call(
+            app,
+            "POST",
+            "/contracts",
+            json!({
+                "id": Uuid::new_v4(), "name": name, "interactions": [],
+                "createdAt": "2026-12-26T00:00:00Z"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{contract}");
+        contracts.push(contract);
+    }
+    let mut scenario = Scenario::new("reset-flow");
+    scenario.namespace = Some("reset-test".to_string());
+    scenario.transition_to("Advanced");
+    state
+        .storage
+        .scenarios
+        .create_or_update(&scenario)
+        .await
+        .unwrap();
+
+    for path in ["/reset", "/reset?confirm=false"] {
+        let (status, error) = call(app, "POST", path, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error["error"].as_str().unwrap().contains("confirm=true"));
+        assert!(error["error"].as_str().unwrap().contains("contracts"));
+        let stub_path = format!("/stubs/{}", stub["id"].as_str().unwrap());
+        assert_eq!(call(app, "GET", &stub_path, Value::Null).await.1, stub);
+        for contract in &contracts {
+            let path = format!("/contracts/{}", contract["id"].as_str().unwrap());
+            let (status, fetched) = call(app, "GET", &path, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(&fetched, contract);
+        }
+        let (status, scenarios) = call(app, "GET", "/scenarios", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(scenarios["scenarios"], json!([scenario]));
+    }
+
+    let (status, body) = call(app, "POST", "/reset?confirm=true", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, Value::Null);
+    let (status, remaining) = call(app, "GET", "/contracts", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(remaining["contracts"], json!([]));
+    assert_eq!(remaining["total"], 0);
+    for contract in &contracts {
+        let path = format!("/contracts/{}", contract["id"].as_str().unwrap());
+        assert_eq!(
+            call(app, "GET", &path, Value::Null).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(
+        call(app, "GET", "/stubs", Value::Null).await.1["stubs"],
+        json!([])
+    );
+    let (status, scenarios) = call(app, "GET", "/scenarios", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let remaining = scenarios["scenarios"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["name"], scenario.name);
+    assert_eq!(
+        remaining[0]["namespace"],
+        scenario.namespace.as_deref().unwrap()
+    );
+    assert_eq!(
+        remaining[0]["states"],
+        serde_json::to_value(&scenario.states).unwrap()
+    );
+    assert_eq!(remaining[0]["currentState"], Scenario::STARTED);
+}
+
+#[tokio::test]
+async fn confirmed_reset_deletes_contracts_and_resets_memory_scenarios() {
+    let (app, state) = application();
+    assert_confirmed_reset_clears_contracts_and_retains_initial_scenarios(&app, &state).await;
+}
+
+struct ResetTestDatabase(std::path::PathBuf);
+impl ResetTestDatabase {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("mockpilot-reset-{}.db", Uuid::new_v4()));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        Self(path)
+    }
+}
+impl Drop for ResetTestDatabase {
+    fn drop(&mut self) {
+        // Only this test's exclusively created database and SQLite sidecars.
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{}", self.0.display(), suffix));
+        }
+    }
+}
+
+#[tokio::test]
+async fn confirmed_reset_deletes_sqlite_contracts_durably_and_retains_scenarios() {
+    let database = ResetTestDatabase::new();
+    {
+        let storage = create_sqlite_storage(database.0.to_str().unwrap()).unwrap();
+        let (app, state) = application_with_storage(storage);
+        assert_confirmed_reset_clears_contracts_and_retains_initial_scenarios(&app, &state).await;
+    }
+    let reopened = create_sqlite_storage(database.0.to_str().unwrap()).unwrap();
+    assert!(reopened.contracts.get_all().await.unwrap().is_empty());
+    assert!(reopened.stubs.get_all().await.unwrap().is_empty());
+    let scenarios = reopened.scenarios.get_all().await.unwrap();
+    assert_eq!(scenarios.len(), 1);
+    assert_eq!(scenarios[0].name, "reset-flow");
+    assert_eq!(scenarios[0].current_state, Scenario::STARTED);
+}
+
+struct FailingResetContractStore {
+    fail_listing: bool,
+}
+#[async_trait::async_trait]
+impl ContractStore for FailingResetContractStore {
+    async fn get(&self, _: &Uuid) -> StorageResult<Option<Contract>> {
+        Err(StorageError::Database("private-store-detail".to_string()))
+    }
+    async fn get_all(&self) -> StorageResult<Vec<Contract>> {
+        if self.fail_listing {
+            return Err(StorageError::Database("private-store-detail".to_string()));
+        }
+        Ok(vec![Contract {
+            id: Uuid::new_v4(),
+            name: "Deletion failure".to_string(),
+            interactions: vec![],
+            source_url: None,
+            created_at: chrono::Utc::now(),
+        }])
+    }
+    async fn insert(&self, _: &Contract) -> StorageResult<()> {
+        Err(StorageError::Database("private-store-detail".to_string()))
+    }
+    async fn delete(&self, _: &Uuid) -> StorageResult<bool> {
+        Err(StorageError::Database("private-store-detail".to_string()))
+    }
+}
+
+#[tokio::test]
+async fn reset_contract_storage_errors_are_reported_before_clearing_stubs() {
+    for fail_listing in [true, false] {
+        let mut storage = create_memory_storage();
+        storage.contracts = Box::new(FailingResetContractStore { fail_listing });
+        let (app, state) = application_with_storage(storage);
+        assert_eq!(
+            call(&app, "POST", "/stubs", fixture("createStub")).await.0,
+            StatusCode::CREATED
+        );
+        let (status, error) = call(&app, "POST", "/reset?confirm=true", Value::Null).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+        assert!(error["error"].is_string());
+        assert!(!error.to_string().contains("private-store-detail"));
+        assert_eq!(state.storage.stubs.get_all().await.unwrap().len(), 1);
+    }
 }

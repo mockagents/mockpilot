@@ -1,8 +1,11 @@
 """Verify all eight stores on an explicitly owned disposable server.
 
 Run ready, then seed on an empty server, restart or replace it with the same
-durable storage, then verify using the saved snapshot. No server is discovered
-or reset. Only synthetic fixtures are created; seed refuses nonempty stores.
+durable storage, then verify using the saved snapshot. No server is discovered.
+Only synthetic fixtures are created; seed refuses nonempty stores. The explicit
+reset stage calls POST /reset?confirm=true: it deletes HTTP/protocol stubs,
+contracts and journal entries, retaining scenario definitions in Started state.
+Use fresh storage before another seed, because reset retains those definitions.
 """
 import json
 import argparse
@@ -25,7 +28,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--admin-url", required=True, type=server_url)
 parser.add_argument("--mock-url", required=True, type=server_url)
 parser.add_argument("--api-key", required=True, help="Synthetic API key of the owned server")
-parser.add_argument("--stage", required=True, choices=("ready", "seed", "verify"))
+parser.add_argument("--stage", required=True, choices=("ready", "seed", "verify", "reset"),
+                    help="reset deletes seeded stores and retains scenario definitions in Started state")
 parser.add_argument("--snapshot", required=True, type=Path)
 parser.add_argument("--ready-timeout", type=int, default=30)
 parser.add_argument("--owned-disposable-server", action="store_true", required=True,
@@ -132,5 +136,33 @@ elif args.stage == "verify":
         "collections":{name:len(items) for name,items in after.items()},
         "http_scenario_and_sse_served_after_restart":True}, indent=2))
     print("PASS Storage restart: all eight persisted collections identical; scenario/HTTP/SSE behavior verified", flush=True)
+elif args.stage == "reset":
+    seeded = json.loads(args.snapshot.read_text(encoding="utf-8"))
+    assert set(seeded) == set(COLLECTIONS), "A complete seed snapshot is required before reset"
+    before = snapshot()
+    assert all(before[name] for name in COLLECTIONS), "Reset qualification requires fixtures in all eight stores"
+    # Refuse to clear a different server or data added since the owned seed.
+    # Journal contents can grow during verify; definitions must still be ours.
+    for name in COLLECTIONS.keys() - {"journal", "scenarios"}:
+        assert {row["id"] for row in before[name]} == {row["id"] for row in seeded[name]}, (
+            "Reset target differs from owned seed", name)
+    def scenario_definitions(rows):
+        return [{key: value for key, value in row.items()
+                 if key not in {"currentState", "lastTransitionAt"}} for row in rows]
+    assert scenario_definitions(before["scenarios"]) == scenario_definitions(seeded["scenarios"]), "Unexpected scenario definitions"
+    assert any(row["currentState"] != "Started" for row in before["scenarios"]), "A transitioned scenario is required to verify reset"
+    (OUT / "before-reset.json").write_text(json.dumps(before, indent=2))
+    status, _ = request("/reset?confirm=true", "POST", {})
+    assert status == 200, ("Confirmed reset failed", status)
+    after = snapshot()
+    (OUT / "after-reset.json").write_text(json.dumps(after, indent=2))
+    for name in COLLECTIONS.keys() - {"scenarios"}:
+        assert after[name] == [], ("Reset failed to clear store", name)
+    assert scenario_definitions(after["scenarios"]) == scenario_definitions(before["scenarios"]), "Reset removed or changed scenario definitions"
+    assert all(row["currentState"] == "Started" for row in after["scenarios"]), "Reset did not restore initial scenario states"
+    result = {"success": True, "cleared_stores": sorted(COLLECTIONS.keys() - {"scenarios"}),
+              "retained_scenarios": len(after["scenarios"]), "scenario_state": "Started"}
+    (OUT / "reset-result.json").write_text(json.dumps(result, indent=2))
+    print("PASS confirmed reset: HTTP/protocol stubs, contracts and journal cleared; scenario definitions retained in Started state", flush=True)
 else:
-    raise SystemExit("Use seed or verify")
+    raise SystemExit("Use ready, seed, verify, or reset")
