@@ -1,0 +1,101 @@
+# MockPilot implementation backlog
+
+This file is the current execution queue. The dated product review and original-story audit remain evidence snapshots. A work package stays open until all its acceptance criteria are met; a passing unit test alone does not close a product feature.
+
+## Iteration 1: establish a usable developer preview
+
+Branch: `feat/backlog-iteration-20261226`. The implementation uses an isolated checkout to preserve the original working tree. Existing reviewed reset/error fixes are preserved in a separate commit. Generated caches and bytecode are excluded from new source commits.
+
+Completed slices cover canonical API fixtures and assigned IDs, supported configuration and authenticated CLI clients, embedded UI routing/auth, imported path templates, SSE empty-stream safety, four-client payload alignment, PostgreSQL migration execution, confirmed contract cleanup, both-backend image qualification, and exact near-match distance optimization. See [the iteration report](reviews/IMPLEMENTATION_ITERATION_1_2026-12-26.md) for observed evidence and pending qualification. No complete work package or original feature story is closed by these slices.
+
+## Queue
+
+| ID | Priority | Work package / suggested owner | Status |
+| --- | --- | --- | --- |
+| PLAN-01 | P0 | Canonical backlog and capability manifest / PM + maintainer | Partial: audit and queue recorded |
+| PLAN-02 | P0 | Reproducible CI baseline / build + QA | Partial: local gates and both backends pass; hosted matrix pending |
+| PLAN-03 | P0 | Versioned admin schema and common fixtures / backend + DX | Partial: native fixtures and ID/route tests |
+| PLAN-04 | P0 | Runtime configuration and honest startup / backend | Partial: supported configuration/CLI slice complete |
+| PLAN-05 | P0 | Packaged UI, auth and custom ports / frontend + backend | Partial: embedded origin and auth slice complete |
+| PLAN-06 | P0 | Docker and Testcontainers connectivity / build + DX | Partial: SQLite/PostgreSQL images qualified; wrappers pending |
+| PLAN-07 | P0 | Four-client API conformance / DX | Partial: four-SDK happy-path service contract complete |
+| PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count fixed; parameter constraints pending |
+| PLAN-09 | P0 | Reset/session isolation / backend + QA | Partial: contract cleanup qualified; session isolation pending |
+| PLAN-10 | P0 | Streaming validation and resource bounds / backend | Partial: SSE empty/repeat safety fixed |
+| PLAN-11 | P0 | OSS onboarding and claim correction / maintainer + PM | Partial: onboarding/claims updated; OSS policy pending |
+| PLAN-12 | P1 | Request verification and scoped journal / backend + DX | Pending |
+| PLAN-13 | P1 | Reliable live inspection / backend + frontend | Pending |
+| PLAN-14 | P1 | Safe, reproducible recording / backend + frontend | Pending |
+| PLAN-15 | P1 | Storage and concurrency guarantees / backend + QA | Partial: persistence/reset slice qualified; concurrency pending |
+| PLAN-16 | P1 | Trustworthy contract workflow / backend + frontend | Pending |
+| PLAN-17 | P1 | Scenario and authoring UX / frontend + backend | Pending |
+| PLAN-18 | P1 | OpenAPI conformance and deterministic data / backend | Pending |
+| PLAN-19 | P1 | Qualified matching/response parity / backend | Partial: exact-distance optimization; parity pending |
+| PLAN-20 | P1 | Repeatable releases and measurements / build + QA | Pending |
+| PLAN-21 | P2 | Native gRPC / protocol specialist | Pending |
+| PLAN-22 | P2 | GraphQL and WebSocket fidelity / backend | Pending |
+| PLAN-23 | P2 | Desktop lifecycle and packaging / desktop + QA | Pending |
+| PLAN-24 | P2 | Explicit extension runtime / backend + maintainer | Pending |
+| PLAN-25 | P2 | Migration, operations and reusable fixtures / DX + PM | Pending |
+
+## Completed slices and remaining acceptance
+
+| Package | Completed slice | Remaining acceptance before closing the package |
+| --- | --- | --- |
+| PLAN-01 | Audit maps the original stories and missing workflows to the execution queue | Assign accountable maintainers; reconcile legacy ledgers; publish a supported-capability/release manifest |
+| PLAN-02 | Final Windows 378 and Linux 377 tests per run (Linux twice), Clippy/format, UI/SDK checks, smoke lifecycle regressions and both backend image probes pass; CI evidence/cleanup wired | Observe hosted OS matrix; explicitly fail unexpected test skips; preserve reproducible release evidence |
+| PLAN-03 | Minimal native HTTP requests receive IDs; shared tagged payload/envelope fixtures and actual-route validation tests | Versioned full JSON Schema/OpenAPI contract, uniform error/casing cases, documented compatibility policy and broader route coverage |
+| PLAN-04 | Tested defaults < TOML < env < explicit CLI, file selection, runtime settings, fail-fast unsupported settings; real custom-port/key CLI import/export and missing-key rejection | Operational mode metadata in health/status and supported deployment qualification. Keep unsupported TLS/UI-disable/journal-disable settings explicit |
+| PLAN-05 | Production asset/API/WebSocket origin paths; deep links; tab-scoped key entry; first-message WebSocket authentication and compatible header clients | Browser-driven sign-in/reconnect/reload interaction, accessibility and packaged-platform qualification; do not imply mock request events work until PLAN-13 |
+| PLAN-06 | Rebuilt image embeds UI and PostgreSQL support; SQLite/PostgreSQL smoke, health/non-root, eight-store persistence and reset probes pass; wrappers bind admin correctly | Intended host-port exposure; all four actual wrappers must start, become ready and create/call/delete a stub; wider platform qualification |
+| PLAN-07 | Java/Node/Python/Go payload translation and native round trips; authenticated custom-port service workflow passed in all four | Complete update, negative schema/error/auth, reset and envelope matrix; minimum toolchain versions; wrapper lifecycle and distribution qualification |
+| PLAN-08 | Parameterized paths route through templates; real imported route serves; UI import count uses actual server casing | Import query/header constraints instead of empty maps; prove malformed specifications produce no partial writes. Broader schema fidelity remains PLAN-18 |
+| PLAN-09 | Contract cleanup defect fixed and qualified by memory/SQLite route regressions, database reopening and both image reset probes; scenario definitions remain Started | Recording/session state handling; atomic isolation under concurrent writes; no resurrection after reset; recoverable partial failures |
+| PLAN-10 | Empty repeating SSE rejected; empty legacy stream safe; zero-delay repeats yield | Cancellation/slow-consumer tests and explicit limits for body, events, connections and journal across protocols |
+| PLAN-11 | Root quickstart, supported configuration and unsupported-capability guidance | Resolve license/package identity, add agreed contribution/security/support guidance and execute final package quickstart |
+| PLAN-15 | PostgreSQL migration correction; eight-store restart/replacement persistence on both backends; immediate reset on both and post-reset replacement readback on PostgreSQL | Broader backend parity/failure recovery; atomic scenarios; synchronized multi-instance routing or explicit single-instance scope |
+| PLAN-19 | Shared-affix optimization preserves exact byte-level edit distance and normalization; independent full-matrix oracle and large-input regression tests | Unsupported matchers/responses, absent-value logical semantics, representative compatibility matrix and general resource bounds |
+
+The completed PLAN-07 slice passed Python 25 tests, Node 2, all Go tests including service conformance, and Java 3, without skips in that service run. It does not prove every SDK feature or Testcontainers lifecycle. The PLAN-04 slice is complete only for the settings explicitly declared supported.
+
+## Current qualification status
+
+| Gate | Status |
+| --- | --- |
+| Windows default Rust workspace | Post-reset: 378 passed, 0 failed, 0 ignored; `target/backlog-validation-reset-windows/workspace-tests-20261226T213914Z.log` |
+| Linux all-feature workspace | Post-reset: two runs each 377 passed, 0 failed, 1 expected opt-in PG test ignored; `target/backlog-validation-reset-linux/results.json` |
+| PostgreSQL migration service test | Passed: 1; `target/backlog-validation-postgres/service-regression.log` |
+| UI build/integration | Passed twice: 6 tests each; `target/backlog-validation-ui/results.json` |
+| Four SDK service suites | Passed; `target/backlog-validation-clients/results.json` |
+| Earlier Windows binary auth/import/export/restart/reset | Runner-qualified pre-contract-fix binary passed two cycles; `C:/workspace/mockpilot-toolcache/windows-smoke-qualified.log`; owned PID/exit evidence under `target/backlog-validation/smoke/1798319974265070600/` |
+| Smoke runner lifecycle regressions | Five tests passed twice; mandatory CI gate; `target/backlog-validation-smoke-lifecycle/results.json` |
+| Final Linux Clippy and Rust formatting | Post-reset passed; `target/backlog-validation-reset-linux/final-gates.json`; `C:/workspace/mockpilot-toolcache/linux-clippy-reset-final.log` |
+| Final packaged PostgreSQL qualification | Passed smoke twice, health/non-root, eight-store persistence/replay, confirmed reset, post-reset app-replacement durability and cleanup; `target/backlog-validation-postgres-reset/` |
+| Final packaged SQLite qualification | Passed smoke twice, health/non-root/writable volume, eight-store restart/replacement persistence, immediate confirmed reset and cleanup; `target/backlog-validation-sqlite-image/results.json` |
+| Confirmed reset contract cleanup | Specific defect closed: three route regressions pass in final Windows/Linux workspaces and rebuilt SQLite/PostgreSQL image reset probes pass; PLAN-09 remains partial |
+| Windows all-feature qualification | Blocked by Defender SQLx macro DLL rejection; protection remains enabled; Linux qualification is separate |
+| Host-published Podman connectivity | Blocked by local netavark networking error; namespace tests cannot close this criterion |
+| Hosted CI | Authored; no hosted pass included in this local evidence snapshot. Check the exact remote commit |
+| Source destination | Authorized initial publication to `mockagents/mockpilot`, with `main` and the implementation branch at the same snapshot; no release/package/image publication |
+| SDK dependency advisories | 10 npm advisories pending triage and remediation/disposition |
+
+Gate receipts retain their recorded source revisions and working-tree inventories. Final gate status and image identity are in `target/backlog-validation-reset-linux/final-gates.json`, with source hashes in `qualified-working-tree.json`. The tested reset correction and build support are committed as `e6af655` and `512f62a`; `committed-source-verification.json` confirms all six implementation files match the qualified source hashes. Image qualification applies only to the recorded identity and scoped checks; hosted CI remains unobserved.
+
+The initial Windows smoke qualification attempt exceeded its 15-second CLI process deadline and then hit a locked-log cleanup error. The corrected runner stores evidence outside temporary database folders, preserves original failures, tracks/stops owned children and allows bounded 45-second CLI startup with a 5-second HTTP timeout. Five regressions passed twice and the binary rerun passed two cycles without removing assertions. The final qualified image for both backends is `b3ef8e7c083802515f3cc057a005fb163fc9c9fa4605a8947edca8350afaa878`. PostgreSQL retained separate database storage across app/local-volume replacement and preserved the post-reset snapshot across a second replacement. SQLite image restart/replacement persistence was checked before reset; its immediate reset passed, and durable contract deletion is separately covered by the SQLite route/reopen regression.
+
+The SQLite image reset probe exposed retained contracts. Contract deletion and its route regressions are now committed and qualified by final full-suite and rebuilt-image gates on both backends. Scenario definitions intentionally remain and return to `Started`. This closes the specific contract-retention defect, not atomic session isolation or recording reset. Earlier-image failure evidence remains preserved; current qualification uses the rebuilt image above.
+
+## Loop contract
+
+1. Select the next dependency-ready item and reproduce its failure with a focused test.
+2. Implement the smallest complete behavior; preserve unrelated work and compatible clients.
+3. Run focused tests, then the relevant integration/build gates. Investigate failures; never convert an unexpected failure into a skip.
+4. Repeat the disposable lifecycle checks after correcting a state/concurrency defect.
+5. Review the diff, commit the tested increment, and record exact evidence plus remaining criteria.
+6. Continue with the next ready item. A local commit is not a release or proof that hosted CI passed.
+
+Use `scripts/validate_backlog.py --repeat 2` for repeatable local gates and `scripts/smoke_backlog.py` for the packaged runtime. Both stop on failure. The loop requires an active execution session; no background scheduler or automatic publication is configured.
+
+## Remaining release boundaries
+
+Full reset/session atomicity, request verification, event publication from mock traffic, advanced matchers, complete protocol support, desktop, plugins, licensing consolidation and release publication remain open. See the review for per-package dependencies and acceptance criteria and `reviews/PRODUCT_BACKLOG_AUDIT_2026-12-26.csv` for all 20 original stories.
