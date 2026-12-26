@@ -39,7 +39,10 @@ pub async fn create_postgres_storage(database_url: &str) -> Result<crate::Storag
 }
 
 async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
-    sqlx::query(
+    // Migration batches contain several DDL statements. PostgreSQL prepared
+    // statements accept only one command; raw_sql uses the simple-query path.
+    // These are static schema strings; request values still use bound queries.
+    sqlx::raw_sql(
         "
         CREATE TABLE IF NOT EXISTS stubs (
             id UUID PRIMARY KEY,
@@ -60,7 +63,7 @@ async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
     .await
     .map_err(|e| StorageError::Database(format!("Stubs migration failed: {}", e)))?;
 
-    sqlx::query(
+    sqlx::raw_sql(
         "
         CREATE TABLE IF NOT EXISTS journal (
             id UUID PRIMARY KEY,
@@ -80,7 +83,7 @@ async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
     .await
     .map_err(|e| StorageError::Database(format!("Journal migration failed: {}", e)))?;
 
-    sqlx::query(
+    sqlx::raw_sql(
         "
         CREATE TABLE IF NOT EXISTS scenarios (
             name TEXT PRIMARY KEY,
@@ -93,7 +96,7 @@ async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
     .await
     .map_err(|e| StorageError::Database(format!("Scenarios migration failed: {}", e)))?;
 
-    sqlx::query(
+    sqlx::raw_sql(
         "
         CREATE TABLE IF NOT EXISTS contracts (
             id UUID PRIMARY KEY,
@@ -108,7 +111,7 @@ async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {
     .await
     .map_err(|e| StorageError::Database(format!("Contracts migration failed: {}", e)))?;
 
-    sqlx::query(
+    sqlx::raw_sql(
         "
         CREATE TABLE IF NOT EXISTS sse_stubs (id UUID PRIMARY KEY, url_path TEXT, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
         CREATE INDEX IF NOT EXISTS idx_sse_stubs_url ON sse_stubs(url_path);
