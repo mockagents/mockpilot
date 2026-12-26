@@ -12,16 +12,11 @@ pub struct PluginsListResponse {
 }
 
 /// GET /plugins - list all discovered and loaded plugins
-pub async fn list_plugins(
-    State(state): State<Arc<AdminState>>,
-) -> Json<PluginsListResponse> {
+pub async fn list_plugins(State(state): State<Arc<AdminState>>) -> Json<PluginsListResponse> {
     let registry = state.plugin_registry.read().await;
     let discovered = registry.scan_plugins();
     let loaded = registry.list_loaded().into_iter().cloned().collect();
-    Json(PluginsListResponse {
-        discovered,
-        loaded,
-    })
+    Json(PluginsListResponse { discovered, loaded })
 }
 
 #[derive(serde::Serialize)]
@@ -30,9 +25,7 @@ pub struct ReloadResponse {
 }
 
 /// POST /plugins/reload - rescan the plugins directory
-pub async fn reload_plugins(
-    State(state): State<Arc<AdminState>>,
-) -> Json<ReloadResponse> {
+pub async fn reload_plugins(State(state): State<Arc<AdminState>>) -> Json<ReloadResponse> {
     let registry = state.plugin_registry.read().await;
     let discovered = registry.scan_plugins();
     Json(ReloadResponse {

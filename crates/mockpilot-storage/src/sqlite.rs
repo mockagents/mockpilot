@@ -722,14 +722,30 @@ impl JournalStore for SqliteJournalStore {
 }
 
 fn row_to_serve_event(row: &rusqlite::Row<'_>) -> Result<ServeEvent, StorageError> {
-    let id_str: String = row.get(0).map_err(|e| StorageError::Database(e.to_string()))?;
-    let stub_id_str: Option<String> = row.get(1).map_err(|e| StorageError::Database(e.to_string()))?;
-    let was_matched: bool = row.get(2).map_err(|e| StorageError::Database(e.to_string()))?;
-    let request_json: String = row.get(3).map_err(|e| StorageError::Database(e.to_string()))?;
-    let response_json: Option<String> = row.get(4).map_err(|e| StorageError::Database(e.to_string()))?;
-    let match_result_json: Option<String> = row.get(5).map_err(|e| StorageError::Database(e.to_string()))?;
-    let timestamp_str: String = row.get(6).map_err(|e| StorageError::Database(e.to_string()))?;
-    let duration_ms: Option<i64> = row.get(7).map_err(|e| StorageError::Database(e.to_string()))?;
+    let id_str: String = row
+        .get(0)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let stub_id_str: Option<String> = row
+        .get(1)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let was_matched: bool = row
+        .get(2)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let request_json: String = row
+        .get(3)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let response_json: Option<String> = row
+        .get(4)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let match_result_json: Option<String> = row
+        .get(5)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let timestamp_str: String = row
+        .get(6)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
+    let duration_ms: Option<i64> = row
+        .get(7)
+        .map_err(|e| StorageError::Database(e.to_string()))?;
 
     // Propagate (rather than silently substitute a nil UUID) so a corrupt id is
     // surfaced as an error and the row is skipped by callers — MP-032.
@@ -1341,8 +1357,7 @@ impl WebSocketStubStore for SqliteWebSocketStubStore {
         // plus its ancestors via an indexed IN(...) lookup. Re-apply matches_url
         // defensively (all returned rows already match by construction).
         let ancestors = ancestor_paths(url);
-        let placeholders: Vec<String> =
-            (1..=ancestors.len()).map(|i| format!("?{}", i)).collect();
+        let placeholders: Vec<String> = (1..=ancestors.len()).map(|i| format!("?{}", i)).collect();
         let sql = format!(
             "SELECT data FROM websocket_stubs WHERE url_path IN ({})",
             placeholders.join(", ")
@@ -1708,7 +1723,12 @@ mod tests {
             .await
             .unwrap();
 
-        let updated = storage.scenarios.get("test-scenario").await.unwrap().unwrap();
+        let updated = storage
+            .scenarios
+            .get("test-scenario")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(updated.current_state, "Step2");
     }
 
@@ -1784,7 +1804,12 @@ mod tests {
         assert!(storage.sse_stubs.get(&id).await.unwrap().is_some());
         assert_eq!(storage.sse_stubs.get_all().await.unwrap().len(), 1);
         assert_eq!(
-            storage.sse_stubs.find_by_url("/events").await.unwrap().len(),
+            storage
+                .sse_stubs
+                .find_by_url("/events")
+                .await
+                .unwrap()
+                .len(),
             1
         );
 
@@ -1803,7 +1828,12 @@ mod tests {
 
         // Exact match and parent-prefix match both resolve via the indexed query.
         assert_eq!(
-            storage.websocket_stubs.find_by_url("/ws/chat").await.unwrap().len(),
+            storage
+                .websocket_stubs
+                .find_by_url("/ws/chat")
+                .await
+                .unwrap()
+                .len(),
             1
         );
         assert_eq!(

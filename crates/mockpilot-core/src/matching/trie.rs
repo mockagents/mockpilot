@@ -45,10 +45,7 @@ impl PathTrie {
     }
 
     fn insert(&mut self, path: &str, stub_ref: StubRef, sort: bool) {
-        let segments: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect();
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         self.insert_segments(&segments, stub_ref, sort);
     }
 
@@ -79,10 +76,7 @@ impl PathTrie {
     }
 
     fn find(&self, path: &str) -> Vec<&StubRef> {
-        let segments: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect();
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         self.find_segments(&segments)
     }
 
@@ -98,10 +92,7 @@ impl PathTrie {
     }
 
     fn remove(&mut self, path: &str, stub_id: &StubId) -> bool {
-        let segments: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .collect();
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         self.remove_segments(&segments, stub_id)
     }
 
@@ -169,7 +160,10 @@ impl StubRouter {
             id: stub.id,
             priority: stub.priority,
             scenario_name: stub.scenario.as_ref().map(|s| s.name.clone()),
-            required_state: stub.scenario.as_ref().and_then(|s| s.required_state.clone()),
+            required_state: stub
+                .scenario
+                .as_ref()
+                .and_then(|s| s.required_state.clone()),
         };
 
         // Add to method index
@@ -269,10 +263,7 @@ impl StubRouter {
         }
 
         // If stub wasn't found in any method index, it has no method constraint
-        !self
-            .method_index
-            .values()
-            .any(|set| set.contains(stub_id))
+        !self.method_index.values().any(|set| set.contains(stub_id))
     }
 
     /// Rebuild the entire index from a list of stubs.

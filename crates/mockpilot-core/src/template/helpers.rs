@@ -146,10 +146,7 @@ impl handlebars::HelperDef for JsonPathHelper {
             .map(|p| p.value().clone())
             .unwrap_or(serde_json::Value::Null);
 
-        let path = h
-            .param(1)
-            .and_then(|p| p.value().as_str())
-            .unwrap_or("$");
+        let path = h.param(1).and_then(|p| p.value().as_str()).unwrap_or("$");
 
         // Parse the JSON value
         let json_value = if let Some(s) = json_str.as_str() {
@@ -189,18 +186,9 @@ impl handlebars::HelperDef for MathHelper {
         _rc: &mut RenderContext<'reg, 'rc>,
         out: &mut dyn Output,
     ) -> HelperResult {
-        let left = h
-            .param(0)
-            .and_then(|p| p.value().as_f64())
-            .unwrap_or(0.0);
-        let op = h
-            .param(1)
-            .and_then(|p| p.value().as_str())
-            .unwrap_or("+");
-        let right = h
-            .param(2)
-            .and_then(|p| p.value().as_f64())
-            .unwrap_or(0.0);
+        let left = h.param(0).and_then(|p| p.value().as_f64()).unwrap_or(0.0);
+        let op = h.param(1).and_then(|p| p.value().as_str()).unwrap_or("+");
+        let right = h.param(2).and_then(|p| p.value().as_f64()).unwrap_or(0.0);
 
         let result = match op {
             "+" => left + right,
@@ -349,9 +337,7 @@ impl handlebars::HelperDef for UrlEncodeHelper {
                 let encoded: String = s
                     .chars()
                     .map(|c| match c {
-                        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => {
-                            c.to_string()
-                        }
+                        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
                         ' ' => "+".to_string(),
                         _ => format!("%{:02X}", c as u32),
                     })
@@ -452,7 +438,7 @@ fn generate_fake_data(faker_type: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::template::engine::{TemplateEngine, TemplateContext, RequestContext};
+    use crate::template::engine::{RequestContext, TemplateContext, TemplateEngine};
     use std::collections::HashMap;
 
     fn engine() -> TemplateEngine {
@@ -481,7 +467,11 @@ mod tests {
         let ctx = empty_context();
         let result = eng.render("{{now}}", &ctx).unwrap();
         assert!(!result.is_empty());
-        assert!(result.contains("T"), "ISO 8601 should contain 'T', got: {}", result);
+        assert!(
+            result.contains("T"),
+            "ISO 8601 should contain 'T', got: {}",
+            result
+        );
     }
 
     #[test]
@@ -489,8 +479,17 @@ mod tests {
         let eng = engine();
         let ctx = empty_context();
         let result = eng.render("{{now format='%Y-%m-%d'}}", &ctx).unwrap();
-        assert_eq!(result.len(), 10, "Expected YYYY-MM-DD (10 chars), got: {}", result);
-        assert!(result.contains('-'), "Expected dashes in date, got: {}", result);
+        assert_eq!(
+            result.len(),
+            10,
+            "Expected YYYY-MM-DD (10 chars), got: {}",
+            result
+        );
+        assert!(
+            result.contains('-'),
+            "Expected dashes in date, got: {}",
+            result
+        );
     }
 
     // --- randomValue helper ---
@@ -500,16 +499,27 @@ mod tests {
         let eng = engine();
         let ctx = empty_context();
         let result = eng.render("{{randomValue}}", &ctx).unwrap();
-        assert_eq!(result.len(), 10, "Default randomValue should be 10 chars, got: {}", result);
+        assert_eq!(
+            result.len(),
+            10,
+            "Default randomValue should be 10 chars, got: {}",
+            result
+        );
     }
 
     #[test]
     fn test_random_value_numeric() {
         let eng = engine();
         let ctx = empty_context();
-        let result = eng.render("{{randomValue length=8 type='NUMERIC'}}", &ctx).unwrap();
+        let result = eng
+            .render("{{randomValue length=8 type='NUMERIC'}}", &ctx)
+            .unwrap();
         assert_eq!(result.len(), 8, "Expected 8 chars, got: {}", result);
-        assert!(result.chars().all(|c| c.is_ascii_digit()), "Expected all digits, got: {}", result);
+        assert!(
+            result.chars().all(|c| c.is_ascii_digit()),
+            "Expected all digits, got: {}",
+            result
+        );
     }
 
     #[test]
@@ -518,7 +528,11 @@ mod tests {
         let ctx = empty_context();
         let result = eng.render("{{randomValue type='UUID'}}", &ctx).unwrap();
         assert_eq!(result.len(), 36, "UUID should be 36 chars, got: {}", result);
-        assert!(result.contains('-'), "UUID should contain dashes, got: {}", result);
+        assert!(
+            result.contains('-'),
+            "UUID should contain dashes, got: {}",
+            result
+        );
     }
 
     // --- faker helper ---
@@ -529,7 +543,11 @@ mod tests {
         let ctx = empty_context();
         let result = eng.render("{{faker 'uuid'}}", &ctx).unwrap();
         assert_eq!(result.len(), 36, "UUID should be 36 chars, got: {}", result);
-        assert!(result.contains('-'), "UUID should contain dashes, got: {}", result);
+        assert!(
+            result.contains('-'),
+            "UUID should contain dashes, got: {}",
+            result
+        );
     }
 
     #[test]
@@ -537,7 +555,11 @@ mod tests {
         let eng = engine();
         let ctx = empty_context();
         let result = eng.render("{{faker 'nonexistent'}}", &ctx).unwrap();
-        assert!(result.contains("[unknown faker type:"), "Expected unknown faker message, got: {}", result);
+        assert!(
+            result.contains("[unknown faker type:"),
+            "Expected unknown faker message, got: {}",
+            result
+        );
     }
 
     // --- jsonPath helper ---
@@ -547,7 +569,9 @@ mod tests {
         let eng = engine();
         let mut ctx = empty_context();
         ctx.request.body_json = Some(serde_json::json!({"name": "John", "age": 30}));
-        let result = eng.render("{{jsonPath request.bodyJson '$.name'}}", &ctx).unwrap();
+        let result = eng
+            .render("{{jsonPath request.bodyJson '$.name'}}", &ctx)
+            .unwrap();
         assert_eq!(result, "John");
     }
 
@@ -556,7 +580,9 @@ mod tests {
         let eng = engine();
         let mut ctx = empty_context();
         ctx.request.body_json = Some(serde_json::json!({"user": {"name": "Alice"}}));
-        let result = eng.render("{{jsonPath request.bodyJson '$.user.name'}}", &ctx).unwrap();
+        let result = eng
+            .render("{{jsonPath request.bodyJson '$.user.name'}}", &ctx)
+            .unwrap();
         assert_eq!(result, "Alice");
     }
 
@@ -640,7 +666,10 @@ mod tests {
         let eng = engine();
         let ctx = empty_context();
         let result = eng.render("{{unclosed", &ctx);
-        assert!(result.is_err(), "Unclosed template tag should return an error");
+        assert!(
+            result.is_err(),
+            "Unclosed template tag should return an error"
+        );
     }
 
     #[test]
@@ -665,7 +694,11 @@ mod tests {
         let ctx = empty_context();
 
         let email = eng.render("{{faker 'email'}}", &ctx).unwrap();
-        assert!(email.contains("@"), "Email should contain '@', got: {}", email);
+        assert!(
+            email.contains("@"),
+            "Email should contain '@', got: {}",
+            email
+        );
 
         let boolean = eng.render("{{faker 'boolean'}}", &ctx).unwrap();
         assert!(
@@ -680,9 +713,21 @@ mod tests {
         let eng = engine();
         let ctx = empty_context();
         let result = eng.render("{{urlEncode \"a&b=c?d\"}}", &ctx).unwrap();
-        assert!(result.contains("%26"), "& should be encoded, got: {}", result);
-        assert!(result.contains("%3D"), "= should be encoded, got: {}", result);
-        assert!(result.contains("%3F"), "? should be encoded, got: {}", result);
+        assert!(
+            result.contains("%26"),
+            "& should be encoded, got: {}",
+            result
+        );
+        assert!(
+            result.contains("%3D"),
+            "= should be encoded, got: {}",
+            result
+        );
+        assert!(
+            result.contains("%3F"),
+            "? should be encoded, got: {}",
+            result
+        );
         assert_eq!(result, "a%26b%3Dc%3Fd");
     }
 
@@ -700,6 +745,10 @@ mod tests {
         let mut ctx = empty_context();
         ctx.request.body_json = Some(serde_json::json!([1, 2, 3, 4, 5]));
         let result = eng.render("{{size request.bodyJson}}", &ctx).unwrap();
-        assert_eq!(result, "5", "Array of 5 elements should have size 5, got: {}", result);
+        assert_eq!(
+            result, "5",
+            "Array of 5 elements should have size 5, got: {}",
+            result
+        );
     }
 }

@@ -54,9 +54,7 @@ mod tests {
 
     #[test]
     fn test_scenario_list_response_empty_serialization() {
-        let response = ScenarioListResponse {
-            scenarios: vec![],
-        };
+        let response = ScenarioListResponse { scenarios: vec![] };
         let json = serde_json::to_value(&response).unwrap();
         assert!(json["scenarios"].as_array().unwrap().is_empty());
     }

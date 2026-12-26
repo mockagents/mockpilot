@@ -76,10 +76,7 @@ mod tests {
             "GetUser".to_string(),
             serde_json::json!({}),
         );
-        assert_eq!(
-            stub.full_method_path(),
-            "/mypackage.UserService/GetUser"
-        );
+        assert_eq!(stub.full_method_path(), "/mypackage.UserService/GetUser");
     }
 
     #[test]

@@ -79,10 +79,8 @@ mod tests {
         stub.name = Some("GetUser stub".to_string());
         stub.operation_type = Some(GraphqlOperationType::Query);
         stub.operation_name = Some(StringPattern::EqualTo("GetUser".to_string()));
-        stub.variable_patterns.insert(
-            "id".to_string(),
-            StringPattern::EqualTo("123".to_string()),
-        );
+        stub.variable_patterns
+            .insert("id".to_string(), StringPattern::EqualTo("123".to_string()));
 
         let json = serde_json::to_string_pretty(&stub).unwrap();
         let deserialized: GraphqlStub = serde_json::from_str(&json).unwrap();

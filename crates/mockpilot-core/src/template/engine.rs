@@ -246,10 +246,7 @@ mod tests {
         let engine = TemplateEngine::new();
         let ctx = empty_context();
         let result = engine
-            .render(
-                "{{#if request.body}}Has body{{else}}No body{{/if}}",
-                &ctx,
-            )
+            .render("{{#if request.body}}Has body{{else}}No body{{/if}}", &ctx)
             .unwrap();
         assert_eq!(result, "Has body");
     }

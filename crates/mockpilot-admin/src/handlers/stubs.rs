@@ -46,13 +46,19 @@ pub async fn create_stub(
     // Reject patterns/response features that aren't implemented yet — they'd
     // never match (or silently no-op) at runtime, so fail fast at creation.
     if let Some(unsupported) = stub.request.first_unsupported_pattern() {
-        tracing::warn!("Rejected stub with unimplemented pattern type: {}", unsupported);
+        tracing::warn!(
+            "Rejected stub with unimplemented pattern type: {}",
+            unsupported
+        );
         return Err(ApiError::unprocessable(format!(
             "request pattern uses {unsupported}, which is not implemented yet"
         )));
     }
     if let Some(unsupported) = stub.response.first_unsupported() {
-        tracing::warn!("Rejected stub with unimplemented response feature: {}", unsupported);
+        tracing::warn!(
+            "Rejected stub with unimplemented response feature: {}",
+            unsupported
+        );
         return Err(ApiError::unprocessable(format!(
             "response uses {unsupported}, which is not implemented yet"
         )));
@@ -112,7 +118,10 @@ pub async fn update_stub(
         .into_iter()
         .find(|p| !existing_patterns.contains(p))
     {
-        tracing::warn!("Rejected stub update with unimplemented pattern type: {}", unsupported);
+        tracing::warn!(
+            "Rejected stub update with unimplemented pattern type: {}",
+            unsupported
+        );
         return Err(ApiError::unprocessable(format!(
             "request pattern uses {unsupported}, which is not implemented yet"
         )));
@@ -124,7 +133,10 @@ pub async fn update_stub(
         .into_iter()
         .find(|f| !existing_features.contains(f))
     {
-        tracing::warn!("Rejected stub update with unimplemented response feature: {}", unsupported);
+        tracing::warn!(
+            "Rejected stub update with unimplemented response feature: {}",
+            unsupported
+        );
         return Err(ApiError::unprocessable(format!(
             "response uses {unsupported}, which is not implemented yet"
         )));

@@ -62,7 +62,10 @@ pub struct RecordingProcessor {
 impl RecordingProcessor {
     pub fn new(sensitive_headers: Vec<String>, auto_deduplicate: bool) -> Self {
         Self {
-            sensitive_headers: sensitive_headers.into_iter().map(|h| h.to_lowercase()).collect(),
+            sensitive_headers: sensitive_headers
+                .into_iter()
+                .map(|h| h.to_lowercase())
+                .collect(),
             session_sensitive_headers: HashSet::new(),
             auto_deduplicate,
             seen_signatures: HashSet::new(),
@@ -71,8 +74,7 @@ impl RecordingProcessor {
 
     /// Add a caller-supplied sensitive header for the current recording session.
     pub fn add_sensitive_header(&mut self, header: &str) {
-        self.session_sensitive_headers
-            .insert(header.to_lowercase());
+        self.session_sensitive_headers.insert(header.to_lowercase());
     }
 
     /// Clear caller-supplied session headers (called when recording stops).
@@ -83,8 +85,7 @@ impl RecordingProcessor {
     /// Whether a header name should be redacted from recorded stubs.
     fn is_sensitive(&self, header: &str) -> bool {
         let lower = header.to_lowercase();
-        self.sensitive_headers.contains(&lower)
-            || self.session_sensitive_headers.contains(&lower)
+        self.sensitive_headers.contains(&lower) || self.session_sensitive_headers.contains(&lower)
     }
 
     /// Convert a recorded interaction into a StubMapping.
@@ -114,9 +115,21 @@ impl RecordingProcessor {
         }
 
         let request = RequestPattern {
-            method: Some(interaction.request.method.parse().unwrap_or(HttpMethod::Any)),
+            method: Some(
+                interaction
+                    .request
+                    .method
+                    .parse()
+                    .unwrap_or(HttpMethod::Any),
+            ),
             url: UrlPattern::UrlPath(
-                interaction.request.url.split('?').next().unwrap_or(&interaction.request.url).to_string(),
+                interaction
+                    .request
+                    .url
+                    .split('?')
+                    .next()
+                    .unwrap_or(&interaction.request.url)
+                    .to_string(),
             ),
             headers,
             query_params: interaction
@@ -138,18 +151,14 @@ impl RecordingProcessor {
             }
         }
 
-        let body = interaction
-            .response
-            .body
-            .as_ref()
-            .map(|b| {
-                // Try to parse as JSON for pretty formatting
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(b) {
-                    ResponseBody::Json(json)
-                } else {
-                    ResponseBody::Literal(b.clone())
-                }
-            });
+        let body = interaction.response.body.as_ref().map(|b| {
+            // Try to parse as JSON for pretty formatting
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(b) {
+                ResponseBody::Json(json)
+            } else {
+                ResponseBody::Literal(b.clone())
+            }
+        });
 
         let response = ResponseDefinition {
             status: interaction.response.status,
@@ -166,7 +175,12 @@ impl RecordingProcessor {
         stub.name = Some(format!(
             "Recorded: {} {}",
             interaction.request.method,
-            interaction.request.url.split('?').next().unwrap_or(&interaction.request.url)
+            interaction
+                .request
+                .url
+                .split('?')
+                .next()
+                .unwrap_or(&interaction.request.url)
         ));
         Some(stub)
     }
@@ -251,7 +265,12 @@ fn is_volatile_response_header(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn make_interaction(method: &str, url: &str, body: Option<&str>, status: u16) -> RecordedInteraction {
+    fn make_interaction(
+        method: &str,
+        url: &str,
+        body: Option<&str>,
+        status: u16,
+    ) -> RecordedInteraction {
         RecordedInteraction {
             request: RecordedRequest {
                 method: method.to_string(),
@@ -259,7 +278,10 @@ mod tests {
                 headers: {
                     let mut h = HashMap::new();
                     h.insert("content-type".to_string(), "application/json".to_string());
-                    h.insert("authorization".to_string(), "Bearer secret-token".to_string());
+                    h.insert(
+                        "authorization".to_string(),
+                        "Bearer secret-token".to_string(),
+                    );
                     h
                 },
                 query_params: HashMap::new(),
@@ -280,10 +302,7 @@ mod tests {
 
     #[test]
     fn process_filters_sensitive_headers() {
-        let mut processor = RecordingProcessor::new(
-            vec!["Authorization".to_string()],
-            false,
-        );
+        let mut processor = RecordingProcessor::new(vec!["Authorization".to_string()], false);
         let interaction = make_interaction("GET", "/api/users", None, 200);
         let stub = processor.process(&interaction).unwrap();
 
@@ -327,7 +346,10 @@ mod tests {
         let stub = processor.process(&interaction).unwrap();
 
         assert_eq!(stub.request.body_patterns.len(), 1);
-        matches!(&stub.request.body_patterns[0], StringPattern::EqualToJson { .. });
+        matches!(
+            &stub.request.body_patterns[0],
+            StringPattern::EqualToJson { .. }
+        );
     }
 
     #[test]

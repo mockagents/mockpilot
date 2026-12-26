@@ -88,9 +88,7 @@ impl HttpHandler {
                     .status(StatusCode::OK)
                     .header("Content-Type", "application/grpc+json")
                     .header("grpc-status", "5") // NOT_FOUND
-                    .body(Body::from(
-                        r#"{"error":"No matching gRPC stub found"}"#,
-                    ))
+                    .body(Body::from(r#"{"error":"No matching gRPC stub found"}"#))
                     .unwrap_or_else(|_| {
                         axum::http::Response::builder()
                             .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -110,8 +108,7 @@ impl HttpHandler {
             if let Some(gql_response) =
                 crate::graphql::try_handle_graphql_request(&state.storage, &body_str).await
             {
-                let status =
-                    StatusCode::from_u16(gql_response.status).unwrap_or(StatusCode::OK);
+                let status = StatusCode::from_u16(gql_response.status).unwrap_or(StatusCode::OK);
                 return axum::http::Response::builder()
                     .status(status)
                     .header("Content-Type", gql_response.content_type)
@@ -172,10 +169,14 @@ impl HttpHandler {
                                     // Check timeout
                                     if s.is_timed_out() {
                                         if let Some(ref timeout) = s.timeout {
-                                            let _ = state.storage.scenarios.set_state(
-                                                &scenario_ref.name,
-                                                &timeout.target_state,
-                                            ).await;
+                                            let _ = state
+                                                .storage
+                                                .scenarios
+                                                .set_state(
+                                                    &scenario_ref.name,
+                                                    &timeout.target_state,
+                                                )
+                                                .await;
                                             timeout.target_state.clone()
                                         } else {
                                             s.current_state.clone()
@@ -186,9 +187,8 @@ impl HttpHandler {
                                 }
                                 _ => {
                                     // Auto-create scenario with "Started" state
-                                    let new_scenario = mockpilot_core::scenario::Scenario::new(
-                                        &scenario_ref.name,
-                                    );
+                                    let new_scenario =
+                                        mockpilot_core::scenario::Scenario::new(&scenario_ref.name);
                                     let _ = state
                                         .storage
                                         .scenarios
@@ -243,8 +243,7 @@ impl HttpHandler {
                 let duration_ms = start.elapsed().as_millis() as u64;
 
                 // Build HTTP response
-                let status =
-                    StatusCode::from_u16(stub.response.status).unwrap_or(StatusCode::OK);
+                let status = StatusCode::from_u16(stub.response.status).unwrap_or(StatusCode::OK);
 
                 // Build template context for dynamic response rendering
                 let req_headers = extract_headers(&headers);
@@ -263,19 +262,26 @@ impl HttpHandler {
                     Some(ResponseBody::Literal(s)) => (s.clone(), s.clone().into_bytes()),
                     Some(ResponseBody::Json(v)) => {
                         let s = serde_json::to_string(v).unwrap_or_else(|e| {
-                            tracing::warn!("JSON response serialize error for stub {}: {}", stub.id, e);
+                            tracing::warn!(
+                                "JSON response serialize error for stub {}: {}",
+                                stub.id,
+                                e
+                            );
                             r#"{"error":"internal mock server error"}"#.to_string()
                         });
                         let bytes = s.clone().into_bytes();
                         (s, bytes)
                     }
                     Some(ResponseBody::Template(t)) => {
-                        let s = state.template_engine.render(t, &template_ctx).unwrap_or_else(|e| {
-                            // Log the full error server-side; return a generic
-                            // body so template internals don't leak to clients.
-                            tracing::warn!("Template render error for stub {}: {}", stub.id, e);
-                            r#"{"error":"internal mock server error"}"#.to_string()
-                        });
+                        let s = state
+                            .template_engine
+                            .render(t, &template_ctx)
+                            .unwrap_or_else(|e| {
+                                // Log the full error server-side; return a generic
+                                // body so template internals don't leak to clients.
+                                tracing::warn!("Template render error for stub {}: {}", stub.id, e);
+                                r#"{"error":"internal mock server error"}"#.to_string()
+                            });
                         let bytes = s.clone().into_bytes();
                         (s, bytes)
                     }
@@ -284,7 +290,11 @@ impl HttpHandler {
                         match base64::engine::general_purpose::STANDARD.decode(b) {
                             Ok(bytes) => (b.clone(), bytes),
                             Err(e) => {
-                                tracing::warn!("Invalid base64 response body for stub {}: {}", stub.id, e);
+                                tracing::warn!(
+                                    "Invalid base64 response body for stub {}: {}",
+                                    stub.id,
+                                    e
+                                );
                                 (String::new(), Vec::new())
                             }
                         }
@@ -343,14 +353,12 @@ impl HttpHandler {
                         response = response.header(name, value);
                     }
                 }
-                response
-                    .body(Body::from(body_bytes))
-                    .unwrap_or_else(|_| {
-                        axum::http::Response::builder()
-                            .status(StatusCode::INTERNAL_SERVER_ERROR)
-                            .body(Body::from("Internal error"))
-                            .unwrap()
-                    })
+                response.body(Body::from(body_bytes)).unwrap_or_else(|_| {
+                    axum::http::Response::builder()
+                        .status(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(Body::from("Internal error"))
+                        .unwrap()
+                })
             }
             _ => {
                 // No match found — check if recording proxy is active
@@ -362,8 +370,8 @@ impl HttpHandler {
 
                     // Check URL filters — if filters set, only proxy matching URLs
                     let path = uri.path();
-                    let should_proxy = url_filters.is_empty()
-                        || url_filters.iter().any(|f| path.contains(f));
+                    let should_proxy =
+                        url_filters.is_empty() || url_filters.iter().any(|f| path.contains(f));
 
                     if should_proxy {
                         proxy_to_target(
@@ -796,7 +804,12 @@ mod tests {
         .into_response();
 
         assert_eq!(response.status(), StatusCode::OK);
-        let ct = response.headers().get("Content-Type").unwrap().to_str().unwrap();
+        let ct = response
+            .headers()
+            .get("Content-Type")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(ct, "application/json");
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let parsed: serde_json::Value =
@@ -914,7 +927,9 @@ mod tests {
         // at a non-/graphql path.
         let gql = GraphqlStub::new(ResponseDefinition {
             status: 200,
-            body: Some(ResponseBody::Json(serde_json::json!({"data": {"users": []}}))),
+            body: Some(ResponseBody::Json(
+                serde_json::json!({"data": {"users": []}}),
+            )),
             ..Default::default()
         });
         state.storage.graphql_stubs.insert(&gql).await.unwrap();
@@ -929,7 +944,12 @@ mod tests {
         .await
         .into_response();
         assert_eq!(response.status(), StatusCode::OK);
-        let ct = response.headers().get("Content-Type").unwrap().to_str().unwrap();
+        let ct = response
+            .headers()
+            .get("Content-Type")
+            .unwrap()
+            .to_str()
+            .unwrap();
         assert_eq!(ct, "application/json");
     }
 
@@ -941,7 +961,10 @@ mod tests {
             UrlPattern::UrlPath("/api/with-headers".to_string()),
         );
         let mut resp_headers = HashMap::new();
-        resp_headers.insert("X-Custom-Header".to_string(), vec!["custom-value".to_string()]);
+        resp_headers.insert(
+            "X-Custom-Header".to_string(),
+            vec!["custom-value".to_string()],
+        );
         resp_headers.insert(
             "X-Another".to_string(),
             vec!["one".to_string(), "two".to_string()],
@@ -967,7 +990,12 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
-            response.headers().get("X-Custom-Header").unwrap().to_str().unwrap(),
+            response
+                .headers()
+                .get("X-Custom-Header")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             "custom-value"
         );
         // Multi-value header: axum stores them as separate entries
@@ -1093,8 +1121,7 @@ mod tests {
     fn test_many_headers() {
         let mut headers = HeaderMap::new();
         for i in 0..100 {
-            let name: axum::http::HeaderName =
-                format!("x-header-{}", i).parse().unwrap();
+            let name: axum::http::HeaderName = format!("x-header-{}", i).parse().unwrap();
             let value = HeaderValue::from_str(&format!("value-{}", i)).unwrap();
             headers.insert(name, value);
         }
@@ -1130,7 +1157,11 @@ mod tests {
         headers.insert("cookie", HeaderValue::from_static(""));
 
         let cookies = extract_cookies(&headers);
-        assert!(cookies.is_empty(), "Expected empty cookies map, got: {:?}", cookies);
+        assert!(
+            cookies.is_empty(),
+            "Expected empty cookies map, got: {:?}",
+            cookies
+        );
     }
 
     #[tokio::test]
@@ -1178,6 +1209,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body_bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body_str = String::from_utf8(body_bytes.to_vec()).unwrap();
-        assert_eq!(body_str, "high-priority", "Priority-1 stub should win over priority-10");
+        assert_eq!(
+            body_str, "high-priority",
+            "Priority-1 stub should win over priority-10"
+        );
     }
 }

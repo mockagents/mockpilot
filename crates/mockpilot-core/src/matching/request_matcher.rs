@@ -268,7 +268,10 @@ impl RequestPattern {
                 _ => None,
             };
             for (name, pattern) in &self.path_params {
-                let value = captured.as_ref().and_then(|c| c.get(name)).map(|s| s.as_str());
+                let value = captured
+                    .as_ref()
+                    .and_then(|c| c.get(name))
+                    .map(|s| s.as_str());
                 let param_result = pattern.matches(value);
                 results.push(WeightedMatchResult {
                     result: param_result,
@@ -352,7 +355,10 @@ mod tests {
     #[test]
     fn path_params_constraints_are_evaluated() {
         let mut path_params = HashMap::new();
-        path_params.insert("id".to_string(), StringPattern::Matches(r"^\d+$".to_string()));
+        path_params.insert(
+            "id".to_string(),
+            StringPattern::Matches(r"^\d+$".to_string()),
+        );
         let pattern = RequestPattern {
             method: Some(HttpMethod::Get),
             url: UrlPattern::UrlPathTemplate("/users/{id}".to_string()),
@@ -363,8 +369,16 @@ mod tests {
             path_params,
         };
 
-        assert!(pattern.match_request(&make_request("GET", "/users/42")).is_exact);
-        assert!(!pattern.match_request(&make_request("GET", "/users/alice")).is_exact);
+        assert!(
+            pattern
+                .match_request(&make_request("GET", "/users/42"))
+                .is_exact
+        );
+        assert!(
+            !pattern
+                .match_request(&make_request("GET", "/users/alice"))
+                .is_exact
+        );
     }
 
     #[test]
@@ -437,10 +451,9 @@ mod tests {
         };
 
         let mut request = make_request("POST", "/api/users");
-        request.headers.insert(
-            "content-type".to_string(),
-            "application/json".to_string(),
-        );
+        request
+            .headers
+            .insert("content-type".to_string(), "application/json".to_string());
         assert!(pattern.match_request(&request).is_exact);
     }
 

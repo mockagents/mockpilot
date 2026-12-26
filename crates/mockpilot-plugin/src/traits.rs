@@ -28,11 +28,7 @@ pub trait Plugin: Send + Sync + 'static {
 
     /// Custom request matching logic.
     /// Return Some(MatchResult) to override default matching, None to skip.
-    async fn match_request(
-        &self,
-        _request: &Value,
-        _params: &Value,
-    ) -> Option<MatchResult> {
+    async fn match_request(&self, _request: &Value, _params: &Value) -> Option<MatchResult> {
         None
     }
 }

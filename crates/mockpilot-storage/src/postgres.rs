@@ -141,13 +141,12 @@ impl PostgresStubStore {
 #[async_trait]
 impl StubStore for PostgresStubStore {
     async fn get(&self, id: &Uuid) -> StorageResult<Option<StubMapping>> {
-        let row: Option<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM stubs WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let row: Option<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM stubs WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
 
         match row {
             Some((data,)) => {
@@ -159,12 +158,11 @@ impl StubStore for PostgresStubStore {
     }
 
     async fn get_all(&self) -> StorageResult<Vec<StubMapping>> {
-        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM stubs ORDER BY priority, created_at",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM stubs ORDER BY priority, created_at")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
 
         let mut stubs = Vec::with_capacity(rows.len());
         for (data,) in rows {
@@ -376,14 +374,13 @@ impl JournalStore for PostgresJournalStore {
     }
 
     async fn get_recent(&self, limit: u64, offset: u64) -> StorageResult<Vec<ServeEvent>> {
-        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM journal ORDER BY timestamp DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit as i64)
-        .bind(offset as i64)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM journal ORDER BY timestamp DESC LIMIT $1 OFFSET $2")
+                .bind(limit as i64)
+                .bind(offset as i64)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
 
         let mut events = Vec::with_capacity(rows.len());
         for (data,) in rows {
@@ -412,13 +409,12 @@ impl JournalStore for PostgresJournalStore {
 
     async fn find_by_url(&self, url_pattern: &str) -> StorageResult<Vec<ServeEvent>> {
         let pattern = format!("%{}%", url_pattern);
-        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM journal WHERE url LIKE $1 ORDER BY timestamp DESC",
-        )
-        .bind(&pattern)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM journal WHERE url LIKE $1 ORDER BY timestamp DESC")
+                .bind(&pattern)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
 
         let mut events = Vec::with_capacity(rows.len());
         for (data,) in rows {
@@ -430,13 +426,12 @@ impl JournalStore for PostgresJournalStore {
     }
 
     async fn find_by_stub_id(&self, stub_id: &Uuid) -> StorageResult<Vec<ServeEvent>> {
-        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM journal WHERE stub_id = $1 ORDER BY timestamp DESC",
-        )
-        .bind(stub_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM journal WHERE stub_id = $1 ORDER BY timestamp DESC")
+                .bind(stub_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
 
         let mut events = Vec::with_capacity(rows.len());
         for (data,) in rows {
@@ -518,11 +513,10 @@ impl ScenarioStore for PostgresScenarioStore {
     }
 
     async fn get_all(&self) -> StorageResult<Vec<Scenario>> {
-        let rows: Vec<(serde_json::Value,)> =
-            sqlx::query_as("SELECT data FROM scenarios")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> = sqlx::query_as("SELECT data FROM scenarios")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| StorageError::Database(e.to_string()))?;
 
         let mut scenarios = Vec::with_capacity(rows.len());
         for (data,) in rows {
@@ -578,14 +572,12 @@ impl ScenarioStore for PostgresScenarioStore {
         for mut scenario in scenarios {
             scenario.reset();
             let data = serde_json::to_value(&scenario)?;
-            sqlx::query(
-                "UPDATE scenarios SET data = $1, updated_at = NOW() WHERE name = $2",
-            )
-            .bind(&data)
-            .bind(&scenario.name)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| StorageError::Database(e.to_string()))?;
+            sqlx::query("UPDATE scenarios SET data = $1, updated_at = NOW() WHERE name = $2")
+                .bind(&data)
+                .bind(&scenario.name)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
         }
         Ok(())
     }
@@ -956,14 +948,13 @@ impl GrpcStubStore for PostgresGrpcStubStore {
         service: &str,
         method: &str,
     ) -> StorageResult<Vec<GrpcStub>> {
-        let rows: Vec<(serde_json::Value,)> = sqlx::query_as(
-            "SELECT data FROM grpc_stubs WHERE service = $1 AND method = $2",
-        )
-        .bind(service)
-        .bind(method)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|e| StorageError::Database(e.to_string()))?;
+        let rows: Vec<(serde_json::Value,)> =
+            sqlx::query_as("SELECT data FROM grpc_stubs WHERE service = $1 AND method = $2")
+                .bind(service)
+                .bind(method)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
         Ok(rows
             .into_iter()
             .filter_map(|(d,)| serde_json::from_value(d).ok())

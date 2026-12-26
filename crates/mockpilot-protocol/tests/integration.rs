@@ -136,7 +136,10 @@ async fn test_full_stub_lifecycle() {
 
     let events = state.storage.journal.get_recent(1, 0).await.unwrap();
     assert_eq!(events.len(), 1);
-    assert!(events[0].was_matched, "journal entry should be marked as matched");
+    assert!(
+        events[0].was_matched,
+        "journal entry should be marked as matched"
+    );
 }
 
 /// When two stubs match the same URL, the one with lower priority number wins.
@@ -173,8 +176,7 @@ async fn test_stub_priority_ordering() {
     insert_stub(&state, &stub_b).await;
 
     // Send request - should match stub B (lower priority number = higher priority)
-    let response =
-        send_request(&state, Method::GET, "/api/priority", HeaderMap::new(), b"").await;
+    let response = send_request(&state, Method::GET, "/api/priority", HeaderMap::new(), b"").await;
 
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_body_string(response).await;

@@ -45,10 +45,8 @@ impl WebSocketHandler {
         let path_owned = path.to_string();
 
         Some(
-            ws.on_upgrade(move |socket| {
-                handle_websocket(socket, stub, storage_clone, path_owned)
-            })
-            .into_response(),
+            ws.on_upgrade(move |socket| handle_websocket(socket, stub, storage_clone, path_owned))
+                .into_response(),
         )
     }
 }
@@ -115,11 +113,7 @@ async fn handle_websocket(
             }
         };
 
-        tracing::debug!(
-            "WebSocket received message for stub {}: {}",
-            stub.id,
-            &msg
-        );
+        tracing::debug!("WebSocket received message for stub {}: {}", stub.id, &msg);
 
         // Match against exchanges
         let mut matched = false;
@@ -219,7 +213,11 @@ mod tests {
 
         // We can't easily create a WebSocketUpgrade in tests, so we test
         // the stub lookup path by checking find_by_url directly
-        let stubs = storage.websocket_stubs.find_by_url("/ws/chat").await.unwrap();
+        let stubs = storage
+            .websocket_stubs
+            .find_by_url("/ws/chat")
+            .await
+            .unwrap();
         assert!(stubs.is_empty());
     }
 

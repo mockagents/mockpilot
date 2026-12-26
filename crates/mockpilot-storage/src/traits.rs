@@ -115,7 +115,11 @@ pub trait GrpcStubStore: Send + Sync + 'static {
     async fn get_all(&self) -> StorageResult<Vec<GrpcStub>>;
     async fn insert(&self, stub: &GrpcStub) -> StorageResult<()>;
     async fn delete(&self, id: &Uuid) -> StorageResult<bool>;
-    async fn find_by_service_method(&self, service: &str, method: &str) -> StorageResult<Vec<GrpcStub>>;
+    async fn find_by_service_method(
+        &self,
+        service: &str,
+        method: &str,
+    ) -> StorageResult<Vec<GrpcStub>>;
     async fn clear(&self) -> StorageResult<()>;
 }
 

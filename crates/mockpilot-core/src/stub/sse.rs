@@ -112,7 +112,10 @@ mod tests {
         assert_eq!(deserialized.name, stub.name);
         assert_eq!(deserialized.url_pattern, stub.url_pattern);
         assert_eq!(deserialized.events.len(), 2);
-        assert_eq!(deserialized.events[0].event_type, Some("message".to_string()));
+        assert_eq!(
+            deserialized.events[0].event_type,
+            Some("message".to_string())
+        );
         assert_eq!(deserialized.events[0].delay_ms, 500);
         assert_eq!(deserialized.events[1].data, "plain text");
         assert!(deserialized.repeat);

@@ -61,9 +61,7 @@ pub async fn get_event(
     }
 }
 
-pub async fn clear_journal(
-    State(state): State<Arc<AdminState>>,
-) -> Result<StatusCode, StatusCode> {
+pub async fn clear_journal(State(state): State<Arc<AdminState>>) -> Result<StatusCode, StatusCode> {
     state
         .storage
         .journal
@@ -187,7 +185,11 @@ pub async fn get_near_misses(
             .collect();
 
         // Sort by distance ascending (closest first)
-        candidates.sort_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap_or(std::cmp::Ordering::Equal));
+        candidates.sort_by(|a, b| {
+            a.distance
+                .partial_cmp(&b.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Take top 3
         candidates.truncate(3);

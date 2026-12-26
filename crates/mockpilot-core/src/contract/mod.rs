@@ -112,9 +112,7 @@ impl ContractValidator {
                                     actual: String::new(),
                                     description: format!(
                                         "Header '{}' missing from stub response for {} {}",
-                                        name,
-                                        interaction.request.method,
-                                        interaction.request.url
+                                        name, interaction.request.method, interaction.request.url
                                     ),
                                 });
                             }
@@ -155,10 +153,7 @@ impl ContractValidator {
                 None => {
                     drifts.push(Drift {
                         drift_type: DriftType::EndpointNotMocked,
-                        path: format!(
-                            "{} {}",
-                            interaction.request.method, interaction.request.url
-                        ),
+                        path: format!("{} {}", interaction.request.method, interaction.request.url),
                         expected: format!(
                             "{} {}",
                             interaction.request.method, interaction.request.url
@@ -230,14 +225,11 @@ fn find_matching_stub<'a>(
 }
 
 /// Extract JSON body from a stub's ResponseBody.
-fn extract_stub_body_json(
-    body: &Option<crate::stub::ResponseBody>,
-) -> Option<Value> {
+fn extract_stub_body_json(body: &Option<crate::stub::ResponseBody>) -> Option<Value> {
     match body {
         Some(crate::stub::ResponseBody::Json(v)) => Some(v.clone()),
-        Some(crate::stub::ResponseBody::Literal(s)) | Some(crate::stub::ResponseBody::Template(s)) => {
-            serde_json::from_str(s).ok()
-        }
+        Some(crate::stub::ResponseBody::Literal(s))
+        | Some(crate::stub::ResponseBody::Template(s)) => serde_json::from_str(s).ok(),
         _ => None,
     }
 }
@@ -274,7 +266,10 @@ fn compare_json(expected: &Value, actual: &Value, path: String, drifts: &mut Vec
                             path: child_path,
                             expected: exp_val.to_string(),
                             actual: String::new(),
-                            description: format!("Array element [{}] missing from stub response", i),
+                            description: format!(
+                                "Array element [{}] missing from stub response",
+                                i
+                            ),
                         });
                     }
                     Some(act_val) => {
@@ -383,9 +378,9 @@ fn compute_drift_status(drifts: &[Drift]) -> DriftStatus {
         return DriftStatus::MajorDrift;
     }
 
-    let has_minor = drifts.iter().any(|d| {
-        matches!(d.drift_type, DriftType::BodyFieldTypeChanged)
-    });
+    let has_minor = drifts
+        .iter()
+        .any(|d| matches!(d.drift_type, DriftType::BodyFieldTypeChanged));
     if has_minor {
         return DriftStatus::MinorDrift;
     }
@@ -424,12 +419,7 @@ mod tests {
         }
     }
 
-    fn make_stub(
-        method: HttpMethod,
-        url: &str,
-        status: u16,
-        body: Option<Value>,
-    ) -> StubMapping {
+    fn make_stub(method: HttpMethod, url: &str, status: u16, body: Option<Value>) -> StubMapping {
         let request = RequestPattern {
             method: Some(method),
             url: UrlPattern::UrlPath(url.to_string()),
@@ -587,12 +577,7 @@ mod tests {
                 // Interaction 2: endpoint not mocked
                 make_contract_interaction("POST", "/api/orders", 201, None),
                 // Interaction 3: body field type changed
-                make_contract_interaction(
-                    "GET",
-                    "/api/products",
-                    200,
-                    Some(r#"{"price":19.99}"#),
-                ),
+                make_contract_interaction("GET", "/api/products", 200, Some(r#"{"price":19.99}"#)),
             ],
             source_url: Some("https://pact-broker.example.com".to_string()),
             created_at: Utc::now(),
@@ -638,6 +623,10 @@ mod tests {
         );
 
         // Should have at least 3 drifts
-        assert!(report.drifts.len() >= 3, "expected at least 3 drifts, got {}", report.drifts.len());
+        assert!(
+            report.drifts.len() >= 3,
+            "expected at least 3 drifts, got {}",
+            report.drifts.len()
+        );
     }
 }

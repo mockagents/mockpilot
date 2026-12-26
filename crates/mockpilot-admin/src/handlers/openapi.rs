@@ -24,8 +24,12 @@ pub async fn import_openapi(
     Json(request): Json<OpenApiImportRequest>,
 ) -> Result<(StatusCode, Json<OpenApiImportResponse>), (StatusCode, String)> {
     // Parse and generate stubs from OpenAPI spec
-    let stubs = mockpilot_openapi::import_from_string(&request.spec)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed to parse OpenAPI spec: {}", e)))?;
+    let stubs = mockpilot_openapi::import_from_string(&request.spec).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Failed to parse OpenAPI spec: {}", e),
+        )
+    })?;
 
     let stubs_created = stubs.len();
 
@@ -43,8 +47,7 @@ pub async fn import_openapi(
         })?;
 
     // Update the router index
-    let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> =
-        state.router.write().await;
+    let mut router: tokio::sync::RwLockWriteGuard<'_, StubRouter> = state.router.write().await;
     for stub in &stubs {
         router.add_stub(stub);
     }

@@ -111,10 +111,7 @@ mod tests {
     #[test]
     fn is_grpc_request_rejects_non_grpc() {
         let mut headers = HashMap::new();
-        headers.insert(
-            "content-type".to_string(),
-            "application/json".to_string(),
-        );
+        headers.insert("content-type".to_string(), "application/json".to_string());
         assert!(!GrpcHandler::is_grpc_request(&headers));
 
         let empty_headers = HashMap::new();
@@ -178,8 +175,7 @@ mod tests {
         );
         storage.grpc_stubs.insert(&stub).await.unwrap();
 
-        let response =
-            GrpcHandler::handle(&storage, "/other.Service/GetUser", None).await;
+        let response = GrpcHandler::handle(&storage, "/other.Service/GetUser", None).await;
         assert!(response.is_none());
     }
 

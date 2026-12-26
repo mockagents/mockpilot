@@ -416,8 +416,12 @@ mod tests {
     #[test]
     fn first_unsupported_detects_unimplemented_variants() {
         // Supported variants -> None.
-        assert!(StringPattern::EqualTo("x".into()).first_unsupported().is_none());
-        assert!(StringPattern::Matches(".*".into()).first_unsupported().is_none());
+        assert!(StringPattern::EqualTo("x".into())
+            .first_unsupported()
+            .is_none());
+        assert!(StringPattern::Matches(".*".into())
+            .first_unsupported()
+            .is_none());
 
         // Unimplemented variants -> their name.
         assert_eq!(
@@ -666,15 +670,9 @@ mod tests {
             StringPattern::Contains("b".to_string()),
         ]);
         // Level 2: must match level1 AND contain a letter
-        let level2 = StringPattern::And(vec![
-            level1,
-            StringPattern::Matches("[a-z]".to_string()),
-        ]);
+        let level2 = StringPattern::And(vec![level1, StringPattern::Matches("[a-z]".to_string())]);
         // Level 3: level2 OR exact match "SPECIAL"
-        let level3 = StringPattern::Or(vec![
-            level2,
-            StringPattern::EqualTo("SPECIAL".to_string()),
-        ]);
+        let level3 = StringPattern::Or(vec![level2, StringPattern::EqualTo("SPECIAL".to_string())]);
         // Level 4: must match level3 AND not be empty (present check via Contains)
         let level4 = StringPattern::And(vec![
             level3,

@@ -59,10 +59,9 @@ pub fn parse_graphql_request(request: &GraphqlRequest) -> ParsedGraphqlQuery {
         .or_else(|| extract_operation_name(&request.query));
 
     let variables = match &request.variables {
-        Some(serde_json::Value::Object(map)) => map
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
+        Some(serde_json::Value::Object(map)) => {
+            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        }
         _ => HashMap::new(),
     };
 
@@ -102,10 +101,7 @@ fn extract_operation_name(query: &str) -> Option<String> {
 }
 
 /// Match a parsed GraphQL request against a GraphQL stub.
-pub fn match_graphql_stub(
-    stub: &GraphqlStub,
-    parsed: &ParsedGraphqlQuery,
-) -> bool {
+pub fn match_graphql_stub(stub: &GraphqlStub, parsed: &ParsedGraphqlQuery) -> bool {
     // Check operation type
     if let Some(ref expected_type) = stub.operation_type {
         match &parsed.operation_type {
@@ -125,13 +121,10 @@ pub fn match_graphql_stub(
 
     // Check variable patterns
     for (var_name, pattern) in &stub.variable_patterns {
-        let var_value = parsed
-            .variables
-            .get(var_name)
-            .map(|v| match v {
-                serde_json::Value::String(s) => s.clone(),
-                other => other.to_string(),
-            });
+        let var_value = parsed.variables.get(var_name).map(|v| match v {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        });
         let result = pattern.matches(var_value.as_deref());
         if !result.is_exact {
             return false;
@@ -142,10 +135,7 @@ pub fn match_graphql_stub(
 }
 
 /// Handle a GraphQL request by finding matching stubs and returning a response.
-pub async fn handle_graphql_request(
-    storage: &Arc<Storage>,
-    body: &str,
-) -> GraphqlResponse {
+pub async fn handle_graphql_request(storage: &Arc<Storage>, body: &str) -> GraphqlResponse {
     // Parse the request
     let gql_request = match parse_graphql_body(body) {
         Ok(req) => req,
@@ -316,10 +306,7 @@ mod tests {
         let parsed = parse_graphql_request(&request);
         assert_eq!(parsed.operation_type, Some(GraphqlOperationType::Query));
         assert_eq!(parsed.operation_name, Some("GetUser".to_string()));
-        assert_eq!(
-            parsed.variables.get("id"),
-            Some(&serde_json::json!("123"))
-        );
+        assert_eq!(parsed.variables.get("id"), Some(&serde_json::json!("123")));
     }
 
     #[test]
@@ -332,14 +319,8 @@ mod tests {
             extract_operation_name("mutation CreatePost { createPost { id } }"),
             Some("CreatePost".to_string())
         );
-        assert_eq!(
-            extract_operation_name("query { users { name } }"),
-            None
-        );
-        assert_eq!(
-            extract_operation_name("{ users { name } }"),
-            None
-        );
+        assert_eq!(extract_operation_name("query { users { name } }"), None);
+        assert_eq!(extract_operation_name("{ users { name } }"), None);
     }
 
     #[test]
@@ -426,10 +407,7 @@ mod tests {
     #[test]
     fn match_stub_by_variables() {
         let mut variable_patterns = HashMap::new();
-        variable_patterns.insert(
-            "id".to_string(),
-            StringPattern::EqualTo("123".to_string()),
-        );
+        variable_patterns.insert("id".to_string(), StringPattern::EqualTo("123".to_string()));
 
         let stub = GraphqlStub {
             id: uuid::Uuid::new_v4(),
