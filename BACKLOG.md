@@ -2,6 +2,14 @@
 
 This file is the current execution queue. The dated product review and original-story audit remain evidence snapshots. A work package stays open until all its acceptance criteria are met; a passing unit test alone does not close a product feature.
 
+The missing conversation was recovered from intact source history and evidence. Start with the [session recovery checkpoint](reviews/SESSION_RECOVERY_2026-12-26.md) for the verified checkout, preserved work, and resumed tasks.
+
+## Recovered continuation: 2026-12-26
+
+PLAN-02 now rejects unexpected ignored Rust tests, missing/nonempty test evidence and filtered runs, and records policy failures even when Cargo exits zero. Nine runner regressions passed twice. PLAN-08 now imports supported required/optional scalar query and header constraints with inheritance/overrides and local references; malformed or unsupported parameter definitions fail before storage/router changes. Optional matching also fixes absent-value logical combinators in PLAN-19. Actual HTTP-handler and unchanged-store regressions pass. Full specification conformance and storage-failure atomicity remain open.
+
+Final continuation gates: Windows default workspace **387 passed, 0 failed, 0 ignored**; Linux all-feature workspace **386 passed, 0 failed, 1 explicitly allowed PostgreSQL opt-in ignore**, twice; formatting and all-feature Clippy with warnings denied passed. See the recovery checkpoint for exact evidence and publication state. Earlier image/UI/SDK qualification below remains the previous iteration's scoped evidence, not a new execution against the continuation.
+
 ## Iteration 1: establish a usable developer preview
 
 Branch: `feat/backlog-iteration-20261226`. The implementation uses an isolated checkout to preserve the original working tree. Existing reviewed reset/error fixes are preserved in a separate commit. Generated caches and bytecode are excluded from new source commits.
@@ -13,13 +21,13 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | ID | Priority | Work package / suggested owner | Status |
 | --- | --- | --- | --- |
 | PLAN-01 | P0 | Canonical backlog and capability manifest / PM + maintainer | Partial: audit and queue recorded |
-| PLAN-02 | P0 | Reproducible CI baseline / build + QA | Partial: local gates and both backends pass; hosted matrix pending |
+| PLAN-02 | P0 | Reproducible CI baseline / build + QA | Partial: local gates and skip enforcement pass; hosted matrix pending |
 | PLAN-03 | P0 | Versioned admin schema and common fixtures / backend + DX | Partial: native fixtures and ID/route tests |
 | PLAN-04 | P0 | Runtime configuration and honest startup / backend | Partial: supported configuration/CLI slice complete |
 | PLAN-05 | P0 | Packaged UI, auth and custom ports / frontend + backend | Partial: embedded origin and auth slice complete |
 | PLAN-06 | P0 | Docker and Testcontainers connectivity / build + DX | Partial: SQLite/PostgreSQL images qualified; wrappers pending |
 | PLAN-07 | P0 | Four-client API conformance / DX | Partial: four-SDK happy-path service contract complete |
-| PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count fixed; parameter constraints pending |
+| PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count and supported scalar query/header constraints fixed |
 | PLAN-09 | P0 | Reset/session isolation / backend + QA | Partial: contract cleanup qualified; session isolation pending |
 | PLAN-10 | P0 | Streaming validation and resource bounds / backend | Partial: SSE empty/repeat safety fixed |
 | PLAN-11 | P0 | OSS onboarding and claim correction / maintainer + PM | Partial: onboarding/claims updated; OSS policy pending |
@@ -43,18 +51,18 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | Package | Completed slice | Remaining acceptance before closing the package |
 | --- | --- | --- |
 | PLAN-01 | Audit maps the original stories and missing workflows to the execution queue | Assign accountable maintainers; reconcile legacy ledgers; publish a supported-capability/release manifest |
-| PLAN-02 | Final Windows 378 and Linux 377 tests per run (Linux twice), Clippy/format, UI/SDK checks, smoke lifecycle regressions and both backend image probes pass; CI evidence/cleanup wired | Observe hosted OS matrix; explicitly fail unexpected test skips; preserve reproducible release evidence |
+| PLAN-02 | Continuation Windows 387 and Linux 386 tests per run (Linux twice), Clippy/format and explicit Rust skip-policy regressions pass; earlier UI/SDK/image evidence retained | Observe hosted OS matrix; extend skip policy to other runners; preserve reproducible release evidence |
 | PLAN-03 | Minimal native HTTP requests receive IDs; shared tagged payload/envelope fixtures and actual-route validation tests | Versioned full JSON Schema/OpenAPI contract, uniform error/casing cases, documented compatibility policy and broader route coverage |
 | PLAN-04 | Tested defaults < TOML < env < explicit CLI, file selection, runtime settings, fail-fast unsupported settings; real custom-port/key CLI import/export and missing-key rejection | Operational mode metadata in health/status and supported deployment qualification. Keep unsupported TLS/UI-disable/journal-disable settings explicit |
 | PLAN-05 | Production asset/API/WebSocket origin paths; deep links; tab-scoped key entry; first-message WebSocket authentication and compatible header clients | Browser-driven sign-in/reconnect/reload interaction, accessibility and packaged-platform qualification; do not imply mock request events work until PLAN-13 |
 | PLAN-06 | Rebuilt image embeds UI and PostgreSQL support; SQLite/PostgreSQL smoke, health/non-root, eight-store persistence and reset probes pass; wrappers bind admin correctly | Intended host-port exposure; all four actual wrappers must start, become ready and create/call/delete a stub; wider platform qualification |
 | PLAN-07 | Java/Node/Python/Go payload translation and native round trips; authenticated custom-port service workflow passed in all four | Complete update, negative schema/error/auth, reset and envelope matrix; minimum toolchain versions; wrapper lifecycle and distribution qualification |
-| PLAN-08 | Parameterized paths route through templates; real imported route serves; UI import count uses actual server casing | Import query/header constraints instead of empty maps; prove malformed specifications produce no partial writes. Broader schema fidelity remains PLAN-18 |
+| PLAN-08 | Parameterized paths route through templates; UI import count uses actual casing; required/optional scalar query/header constraints are enforced; invalid parameter imports preserve existing storage/router | Broader schema/serialization/regex fidelity remains PLAN-18; full specification validation and storage-failure atomicity are not established |
 | PLAN-09 | Contract cleanup defect fixed and qualified by memory/SQLite route regressions, database reopening and both image reset probes; scenario definitions remain Started | Recording/session state handling; atomic isolation under concurrent writes; no resurrection after reset; recoverable partial failures |
 | PLAN-10 | Empty repeating SSE rejected; empty legacy stream safe; zero-delay repeats yield | Cancellation/slow-consumer tests and explicit limits for body, events, connections and journal across protocols |
 | PLAN-11 | Root quickstart, supported configuration and unsupported-capability guidance | Resolve license/package identity, add agreed contribution/security/support guidance and execute final package quickstart |
 | PLAN-15 | PostgreSQL migration correction; eight-store restart/replacement persistence on both backends; immediate reset on both and post-reset replacement readback on PostgreSQL | Broader backend parity/failure recovery; atomic scenarios; synchronized multi-instance routing or explicit single-instance scope |
-| PLAN-19 | Shared-affix optimization preserves exact byte-level edit distance and normalization; independent full-matrix oracle and large-input regression tests | Unsupported matchers/responses, absent-value logical semantics, representative compatibility matrix and general resource bounds |
+| PLAN-19 | Shared-affix optimization preserves exact byte-level edit distance and normalization; independent full-matrix oracle and large-input regressions; absent-value logical combinators now have truth-table coverage | Unsupported matchers/responses, representative compatibility matrix and general resource bounds |
 
 The completed PLAN-07 slice passed Python 25 tests, Node 2, all Go tests including service conformance, and Java 3, without skips in that service run. It does not prove every SDK feature or Testcontainers lifecycle. The PLAN-04 slice is complete only for the settings explicitly declared supported.
 
@@ -62,14 +70,14 @@ The completed PLAN-07 slice passed Python 25 tests, Node 2, all Go tests includi
 
 | Gate | Status |
 | --- | --- |
-| Windows default Rust workspace | Post-reset: 378 passed, 0 failed, 0 ignored; `target/backlog-validation-reset-windows/workspace-tests-20261226T213914Z.log` |
-| Linux all-feature workspace | Post-reset: two runs each 377 passed, 0 failed, 1 expected opt-in PG test ignored; `target/backlog-validation-reset-linux/results.json` |
+| Windows default Rust workspace | Continuation: 387 passed, 0 failed, 0 ignored; `target/backlog-validation-recovery-windows/workspace-tests-final.log` |
+| Linux all-feature workspace | Continuation: two runs each 386 passed, 0 failed, 1 allowed opt-in PG ignore; `target/backlog-validation-recovery-linux/attempt-3/results.json` |
 | PostgreSQL migration service test | Passed: 1; `target/backlog-validation-postgres/service-regression.log` |
 | UI build/integration | Passed twice: 6 tests each; `target/backlog-validation-ui/results.json` |
 | Four SDK service suites | Passed; `target/backlog-validation-clients/results.json` |
 | Earlier Windows binary auth/import/export/restart/reset | Runner-qualified pre-contract-fix binary passed two cycles; `C:/workspace/mockpilot-toolcache/windows-smoke-qualified.log`; owned PID/exit evidence under `target/backlog-validation/smoke/1798319974265070600/` |
 | Smoke runner lifecycle regressions | Five tests passed twice; mandatory CI gate; `target/backlog-validation-smoke-lifecycle/results.json` |
-| Final Linux Clippy and Rust formatting | Post-reset passed; `target/backlog-validation-reset-linux/final-gates.json`; `C:/workspace/mockpilot-toolcache/linux-clippy-reset-final.log` |
+| Final Linux Clippy and Rust formatting | Continuation passed; `target/backlog-validation-recovery-linux/final-lint.log` |
 | Final packaged PostgreSQL qualification | Passed smoke twice, health/non-root, eight-store persistence/replay, confirmed reset, post-reset app-replacement durability and cleanup; `target/backlog-validation-postgres-reset/` |
 | Final packaged SQLite qualification | Passed smoke twice, health/non-root/writable volume, eight-store restart/replacement persistence, immediate confirmed reset and cleanup; `target/backlog-validation-sqlite-image/results.json` |
 | Confirmed reset contract cleanup | Specific defect closed: three route regressions pass in final Windows/Linux workspaces and rebuilt SQLite/PostgreSQL image reset probes pass; PLAN-09 remains partial |
