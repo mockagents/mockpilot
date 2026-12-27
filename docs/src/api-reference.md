@@ -449,8 +449,27 @@ Response:
 POST /reset?confirm=true
 ```
 
-Deletes all stubs (including WebSocket/SSE/gRPC/GraphQL stubs), clears the
-journal, and resets all scenarios.
+Deletes all stubs (including WebSocket/SSE/gRPC/GraphQL stubs), contracts
+and journal entries. Retains scenario definitions and resets their current
+state to `Started`. Stops recording, clears its session filters, redaction
+overrides, capture count and deduplication history, and terminates existing
+mock WebSocket and SSE sessions.
+
+Within one MockPilot server instance, reset waits for already admitted mock
+requests (including delayed responses and recording proxies) to finish their
+writes. Later requests enter after reset; those requests can create new
+journal entries or new stubs. Bytes already sent to a client cannot be
+recalled. An admitted mutation completes even if its client disconnects.
+SQLite and PostgreSQL perform the store reset in one transaction. A statement
+failure returns `500 Internal Server Error` and preserves stored data, the
+router and recording/session state so the operation can be retried. An
+indeterminate database commit caused by a lost connection is not covered by
+the statement-rollback guarantee; reconnect/restart and inspect before retrying.
+
+Use one server instance per backing database for this isolation guarantee.
+Independent instances or direct storage writers are not coordinated with the
+in-memory router or streaming sessions. Reset latency includes admitted
+response delays, configured proxy timeouts and database lock waits.
 
 The `confirm=true` query parameter is required — this endpoint is destructive,
 and calling it without confirmation returns `400 Bad Request` with an error

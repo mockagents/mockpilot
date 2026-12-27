@@ -25,9 +25,12 @@ tower-http = { workspace = true }
 rust-embed = { workspace = true, optional = true }
 futures-util = { workspace = true }
 url = { workspace = true }
+sqlx = { workspace = true, optional = true }
 
 [features]
 default = ["embed-ui"]
+# Enables the opt-in PostgreSQL admin reset integration regression.
+postgres = ["mockpilot-storage/postgres", "dep:sqlx"]
 # Embeds the built React UI (ui/dist/) into the binary via rust-embed.
 # Disable with --no-default-features to build without a prior `npm run build`.
 embed-ui = ["dep:rust-embed"]

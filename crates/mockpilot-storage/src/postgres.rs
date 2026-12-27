@@ -27,6 +27,8 @@ pub async fn create_postgres_storage(database_url: &str) -> Result<crate::Storag
     run_migrations(&pool).await?;
 
     Ok(crate::Storage {
+        isolation: ResetIsolation::default(),
+        reset_backend: ResetBackend::Postgres(pool.clone()),
         stubs: Box::new(PostgresStubStore::new(pool.clone())),
         journal: Box::new(PostgresJournalStore::new(pool.clone())),
         scenarios: Box::new(PostgresScenarioStore::new(pool.clone())),
@@ -36,6 +38,50 @@ pub async fn create_postgres_storage(database_url: &str) -> Result<crate::Storag
         graphql_stubs: Box::new(PostgresGraphqlStubStore::new(pool.clone())),
         grpc_stubs: Box::new(PostgresGrpcStubStore::new(pool)),
     })
+}
+
+/// Reset every adapter in a single transaction. Lock tables against other
+/// writers for the transaction; multi-instance router/session coordination is
+/// outside the single-server isolation contract.
+pub(crate) async fn reset_stores(pool: &PgPool) -> StorageResult<()> {
+    let db_error = |e: sqlx::Error| StorageError::Database(e.to_string());
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    sqlx::query(
+        "LOCK TABLE contracts, stubs, journal, sse_stubs, websocket_stubs,
+         graphql_stubs, grpc_stubs, scenarios IN SHARE ROW EXCLUSIVE MODE",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    for statement in [
+        "DELETE FROM contracts",
+        "DELETE FROM stubs",
+        "DELETE FROM journal",
+        "DELETE FROM sse_stubs",
+        "DELETE FROM websocket_stubs",
+        "DELETE FROM graphql_stubs",
+        "DELETE FROM grpc_stubs",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    }
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as("SELECT name, data FROM scenarios")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    for (name, data) in rows {
+        let mut scenario: Scenario = serde_json::from_value(data)?;
+        scenario.reset();
+        sqlx::query("UPDATE scenarios SET data = $1, updated_at = NOW() WHERE name = $2")
+            .bind(serde_json::to_value(&scenario)?)
+            .bind(name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)
 }
 
 async fn run_migrations(pool: &PgPool) -> Result<(), StorageError> {

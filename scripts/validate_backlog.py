@@ -22,9 +22,13 @@ CHECKS = {
     "java": ("testcontainers/java", ["mvn", "--batch-mode", "verify"]),
 }
 
-# The ordinary all-feature workspace has no database. This test is required by
-# the separate storage-postgres CI job; no other ignored Rust test is accepted.
-RUST_IGNORED_TESTS = {"migrations_create_all_tables_and_reopen_without_losing_stubs"}
+# The ordinary all-feature workspace has no database. These two tests are
+# explicitly executed against a disposable service by the storage-postgres CI
+# job. Keep this exact-name allowlist narrow; no other ignored Rust test is accepted.
+RUST_IGNORED_TESTS = {
+    "migrations_create_all_tables_and_reopen_without_losing_stubs",
+    "plan09_postgres_concurrent_reset_late_failure_and_reopen",
+}
 
 
 def validate_rust_results(output: str) -> list[str]:

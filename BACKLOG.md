@@ -38,7 +38,7 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | PLAN-06 | P0 | Docker and Testcontainers connectivity / build + DX | Partial: SQLite/PostgreSQL images qualified; wrappers pending |
 | PLAN-07 | P0 | Four-client API conformance / DX | Partial: four-SDK happy-path service contract complete |
 | PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count and supported scalar constraints; strict import/rollback regressions added, qualification pending |
-| PLAN-09 | P0 | Reset/session isolation / backend + QA | Partial: contract cleanup qualified; session isolation pending |
+| PLAN-09 | P0 | Reset/session isolation / backend + QA | Single-instance isolation implemented; local memory/SQLite/PostgreSQL regressions qualified; packaged/hosted gates pending |
 | PLAN-10 | P0 | Streaming validation and resource bounds / backend | Partial: SSE empty/repeat safety fixed |
 | PLAN-11 | P0 | OSS onboarding and claim correction / maintainer + PM | Partial: onboarding/claims updated; OSS policy pending |
 | PLAN-12 | P1 | Request verification and scoped journal / backend + DX | Pending |
@@ -68,7 +68,7 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | PLAN-06 | Rebuilt image embeds UI and PostgreSQL support; SQLite/PostgreSQL smoke, health/non-root, eight-store persistence and reset probes pass; wrappers bind admin correctly | Intended host-port exposure; all four actual wrappers must start, become ready and create/call/delete a stub; wider platform qualification |
 | PLAN-07 | Java/Node/Python/Go payload translation and native round trips; authenticated custom-port service workflow passed in all four | Complete update, negative schema/error/auth, reset and envelope matrix; minimum toolchain versions; wrapper lifecycle and distribution qualification |
 | PLAN-08 | Parameterized paths route through templates; UI import count uses actual casing; required/optional scalar query/header constraints are enforced; invalid parameter imports preserve existing storage/router | New strict-import and batch rollback regressions require execution; full schema/serialization/regex fidelity remains PLAN-18; crash/cancellation and concurrent mutation ordering remain open |
-| PLAN-09 | Contract cleanup defect fixed and qualified by memory/SQLite route regressions, database reopening and both image reset probes; scenario definitions remain Started | Recording/session state handling; atomic isolation under concurrent writes; no resurrection after reset; recoverable partial failures |
+| PLAN-09 | Contract cleanup retained; single-server admission gate drains admitted requests, SQL reset is transactional, recording and old streaming sessions are invalidated, scenario definitions return to Started; deterministic memory/SQLite/PostgreSQL rollback, concurrency and reopen regressions | Rebuilt packaged and hosted multi-platform qualification; arbitrary external writers/multi-instance coordination (PLAN-15); process-kill/indeterminate-commit recovery |
 | PLAN-10 | Empty repeating SSE rejected; empty legacy stream safe; zero-delay repeats yield | Cancellation/slow-consumer tests and explicit limits for body, events, connections and journal across protocols |
 | PLAN-11 | Root quickstart, supported configuration and unsupported-capability guidance | Resolve license/package identity, add agreed contribution/security/support guidance and execute final package quickstart |
 | PLAN-15 | PostgreSQL migration correction; eight-store restart/replacement persistence on both backends; immediate reset on both and post-reset replacement readback on PostgreSQL | Broader backend parity/failure recovery; atomic scenarios; synchronized multi-instance routing or explicit single-instance scope |
@@ -101,7 +101,7 @@ Gate receipts retain their recorded source revisions and working-tree inventorie
 
 The initial Windows smoke qualification attempt exceeded its 15-second CLI process deadline and then hit a locked-log cleanup error. The corrected runner stores evidence outside temporary database folders, preserves original failures, tracks/stops owned children and allows bounded 45-second CLI startup with a 5-second HTTP timeout. Five regressions passed twice and the binary rerun passed two cycles without removing assertions. The final qualified image for both backends is `b3ef8e7c083802515f3cc057a005fb163fc9c9fa4605a8947edca8350afaa878`. PostgreSQL retained separate database storage across app/local-volume replacement and preserved the post-reset snapshot across a second replacement. SQLite image restart/replacement persistence was checked before reset; its immediate reset passed, and durable contract deletion is separately covered by the SQLite route/reopen regression.
 
-The SQLite image reset probe exposed retained contracts. Contract deletion and its route regressions are now committed and qualified by final full-suite and rebuilt-image gates on both backends. Scenario definitions intentionally remain and return to `Started`. This closes the specific contract-retention defect, not atomic session isolation or recording reset. Earlier-image failure evidence remains preserved; current qualification uses the rebuilt image above.
+The SQLite image reset probe exposed retained contracts. Contract deletion and its route regressions are now committed and qualified by final full-suite and rebuilt-image gates on both backends. Scenario definitions intentionally remain and return to `Started`. This earlier image qualification closes the specific contract-retention defect. It did not qualify atomic session isolation or recording reset. Earlier-image failure evidence remains preserved; the newer source-only qualification is recorded separately below.
 
 ## Loop contract
 
@@ -114,6 +114,10 @@ The SQLite image reset probe exposed retained contracts. Contract deletion and i
 
 Use `scripts/validate_backlog.py --repeat 2` for repeatable local gates and `scripts/smoke_backlog.py` for the packaged runtime. Both stop on failure. The loop requires an active execution session; no background scheduler or automatic publication is configured.
 
+### PLAN-09 isolated qualification (2026-12-27)
+
+See [PLAN-09 Reset Isolation Qualification](reviews/PLAN09_RESET_ISOLATION_2026-12-27.md) for the exact baseline, deterministic tests, commands, observed results and limitations. The source-level gate covers one server sharing a single Storage instance. Persistent reset uses one transaction per backend; memory stores are infallible in normal use. Request admission, client cancellation, recording deduplication/redaction and pre-reset mock WebSocket/SSE sessions are covered. This does not transfer prior image qualification to the new source.
+
 ## Remaining release boundaries
 
-Full reset/session atomicity, request verification, event publication from mock traffic, advanced matchers, complete protocol support, desktop, plugins, licensing consolidation and release publication remain open. See the review for per-package dependencies and acceptance criteria and `reviews/PRODUCT_BACKLOG_AUDIT_2026-12-26.csv` for all 20 original stories.
+Packaged/platform reset qualification, multi-instance isolation and indeterminate-commit recovery, request verification, event publication from mock traffic, advanced matchers, complete protocol support, desktop, plugins, licensing consolidation and release publication remain open. See the review for per-package dependencies and acceptance criteria and `reviews/PRODUCT_BACKLOG_AUDIT_2026-12-26.csv` for all 20 original stories.

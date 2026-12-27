@@ -16,7 +16,7 @@ use mockpilot_core::contract::Contract;
 
 use crate::traits::*;
 
-type SqlitePool = Pool<SqliteConnectionManager>;
+pub(crate) type SqlitePool = Pool<SqliteConnectionManager>;
 
 /// Create SQLite database with WAL mode and run migrations.
 pub fn create_sqlite_storage(db_path: &str) -> Result<crate::Storage, StorageError> {
@@ -37,6 +37,8 @@ pub fn create_sqlite_storage(db_path: &str) -> Result<crate::Storage, StorageErr
     }
 
     Ok(crate::Storage {
+        isolation: ResetIsolation::default(),
+        reset_backend: ResetBackend::Sqlite(pool.clone()),
         stubs: Box::new(SqliteStubStore::new(pool.clone())),
         journal: Box::new(SqliteJournalStore::new(pool.clone())),
         scenarios: Box::new(SqliteScenarioStore::new(pool.clone())),
@@ -46,6 +48,44 @@ pub fn create_sqlite_storage(db_path: &str) -> Result<crate::Storage, StorageErr
         graphql_stubs: Box::new(SqliteGraphqlStubStore::new(pool.clone())),
         grpc_stubs: Box::new(SqliteGrpcStubStore::new(pool)),
     })
+}
+
+/// A failed statement (including malformed scenario data) rolls back every
+/// deletion. IMMEDIATE prevents another SQLite writer from interleaving.
+pub(crate) async fn reset_stores(pool: SqlitePool) -> StorageResult<()> {
+    tokio::task::spawn_blocking(move || {
+        let db_error = |e: rusqlite::Error| StorageError::Database(e.to_string());
+        let mut conn = pool.get().map_err(|e| StorageError::Database(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        tx.execute_batch(
+            "DELETE FROM contracts;
+             DELETE FROM stubs;
+             DELETE FROM journal;
+             DELETE FROM sse_stubs;
+             DELETE FROM websocket_stubs;
+             DELETE FROM graphql_stubs;
+             DELETE FROM grpc_stubs;",
+        ).map_err(db_error)?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT name, scenario_json FROM scenarios").map_err(db_error)?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db_error)?;
+            rows.collect::<Result<_, _>>().map_err(db_error)?
+        };
+        for (name, json) in rows {
+            let mut scenario: Scenario = serde_json::from_str(&json)?;
+            scenario.reset();
+            tx.execute(
+                "UPDATE scenarios SET scenario_json = ?1, current_state = ?2, last_transition_at = ?3 WHERE name = ?4",
+                params![serde_json::to_string(&scenario)?, Scenario::STARTED,
+                    scenario.last_transition_at.map(|ts| ts.to_rfc3339()), name],
+            ).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    })
+    .await
+    .map_err(|e| StorageError::Database(e.to_string()))?
 }
 
 fn run_migrations(conn: &rusqlite::Connection) -> Result<(), StorageError> {
