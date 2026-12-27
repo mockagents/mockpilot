@@ -4,7 +4,7 @@ use axum::Json;
 use mockpilot_core::journal::{RecordedRequest, ServeEvent};
 use mockpilot_core::matching::request_matcher::{HttpMethod, IncomingRequest};
 use mockpilot_core::matching::MatchResult;
-use std::collections::HashMap;
+use mockpilot_core::stub::StubMapping;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -105,6 +105,12 @@ pub struct NearMissEntry {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EventNearMissResponse {
+    pub closest_stubs: Vec<StubMatchDetail>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StubMatchDetail {
     pub stub_id: Uuid,
     pub stub_name: Option<String>,
@@ -113,14 +119,93 @@ pub struct StubMatchDetail {
 }
 
 fn recorded_to_incoming(req: &RecordedRequest) -> IncomingRequest {
+    // HTTP joins repeated Cookie headers with ", " when recording them.
+    let cookies = req
+        .headers
+        .get("cookie")
+        .into_iter()
+        .flat_map(|value| value.split(", "))
+        .flat_map(|header| header.split("; "))
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
     IncomingRequest {
         method: req.method.parse().unwrap_or(HttpMethod::Any),
         url: req.url.clone(),
         headers: req.headers.clone(),
         query_params: req.query_params.clone(),
-        cookies: HashMap::new(),
+        cookies,
         body: req.body.clone(),
     }
+}
+
+fn closest_stubs(request: &RecordedRequest, stubs: &[StubMapping]) -> Vec<StubMatchDetail> {
+    let incoming = recorded_to_incoming(request);
+    let mut candidates = Vec::with_capacity(4);
+    let path = request.url.split('?').next().unwrap_or_default();
+    for stub in stubs {
+        let match_result = stub.request.match_request(&incoming);
+        // When two required fields both score a full mismatch, prefer
+        // a route with more leading path segments in common. Keep the
+        // engine's numeric distance and the actual routing order unchanged.
+        let shared_segments = stub.request.url.static_path().map_or(0, |pattern| {
+            path.split('/')
+                .zip(pattern.split('/'))
+                .take_while(|(actual, expected)| actual == expected)
+                .count()
+        });
+        candidates.push((
+            shared_segments,
+            StubMatchDetail {
+                stub_id: stub.id,
+                stub_name: stub.name.clone(),
+                distance: match_result.distance,
+                match_result,
+            },
+        ));
+        // A required field mismatch saturates distance at 1. Break ties in
+        // favour of the same route, then by ID for stable results on refresh.
+        let route_mismatches = |detail: &StubMatchDetail| {
+            detail
+                .match_result
+                .sub_results
+                .iter()
+                .filter(|part| {
+                    matches!(part.field_name.as_str(), "method" | "url") && !part.result.is_exact
+                })
+                .count()
+        };
+        candidates.sort_unstable_by(|(segments_a, a), (segments_b, b)| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| route_mismatches(a).cmp(&route_mismatches(b)))
+                .then_with(|| segments_b.cmp(segments_a))
+                .then_with(|| a.stub_id.cmp(&b.stub_id))
+        });
+        candidates.truncate(3);
+    }
+    candidates.into_iter().map(|(_, detail)| detail).collect()
+}
+
+/// Re-evaluate one recorded request against today's HTTP patterns. Looking up
+/// the event by ID prevents new traffic from shifting a paginated selection.
+pub async fn get_event_near_misses(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<EventNearMissResponse>, StatusCode> {
+    let Json(event) = get_event(State(state.clone()), Path(id)).await?;
+    let closest_stubs = if event.was_matched || event.request.method == "WEBSOCKET" {
+        Vec::new()
+    } else {
+        let stubs = state
+            .storage
+            .stubs
+            .get_all()
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        closest_stubs(&event.request, &stubs)
+    };
+    Ok(Json(EventNearMissResponse { closest_stubs }))
 }
 
 /// Near-miss analysis is an interactive debugging aid (scores every analysed
@@ -165,40 +250,13 @@ pub async fn get_near_misses(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let mut near_misses = Vec::new();
-
-    for event in unmatched {
-        let incoming = recorded_to_incoming(&event.request);
-
-        // Compute match distance against all stubs
-        let mut candidates: Vec<StubMatchDetail> = stubs
-            .iter()
-            .map(|stub| {
-                let match_result = stub.request.match_request(&incoming);
-                StubMatchDetail {
-                    stub_id: stub.id,
-                    stub_name: stub.name.clone(),
-                    distance: match_result.distance,
-                    match_result,
-                }
-            })
-            .collect();
-
-        // Sort by distance ascending (closest first)
-        candidates.sort_by(|a, b| {
-            a.distance
-                .partial_cmp(&b.distance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        // Take top 3
-        candidates.truncate(3);
-
-        near_misses.push(NearMissEntry {
+    let near_misses = unmatched
+        .into_iter()
+        .map(|event| NearMissEntry {
             request: event.request.clone(),
-            closest_stubs: candidates,
-        });
-    }
+            closest_stubs: closest_stubs(&event.request, &stubs),
+        })
+        .collect();
 
     Ok(Json(NearMissResponse { near_misses }))
 }

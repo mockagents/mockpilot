@@ -88,6 +88,24 @@ impl RecordingProcessor {
         self.sensitive_headers.contains(&lower) || self.session_sensitive_headers.contains(&lower)
     }
 
+    /// Apply recording-session exclusions to journal copies only. The proxied
+    /// HTTP response sent to the client must keep its original headers.
+    pub fn redact_journal_headers(
+        &self,
+        request: &mut RecordedRequest,
+        response: &mut RecordedResponse,
+    ) {
+        let keep = |name: &String, _: &mut String| {
+            !self.is_sensitive(name)
+                && !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "authorization" | "proxy-authorization" | "x-api-key" | "cookie" | "set-cookie"
+                )
+        };
+        request.headers.retain(keep);
+        response.headers.retain(keep);
+    }
+
     /// Convert a recorded interaction into a StubMapping.
     /// Applies smart processing: dedup, sanitize sensitive headers, etc.
     pub fn process(&mut self, interaction: &RecordedInteraction) -> Option<StubMapping> {

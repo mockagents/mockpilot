@@ -635,6 +635,75 @@ async fn mock_get(
     .await
 }
 
+#[tokio::test]
+async fn journal_near_misses_follow_the_selected_event_and_current_patterns() {
+    let (app, state) = application();
+    let mock = mock_state(&state);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", "lang=en; region=eu".parse().unwrap());
+    let response = mock_get(mock.clone(), "/api/hello", headers).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let id = state.storage.journal.get_recent(1, 0).await.unwrap()[0].id;
+    let path = format!("/journal/{id}/near-misses");
+    assert_eq!(
+        call(&app, "GET", &path, Value::Null).await.1,
+        json!({"closestStubs":[]})
+    );
+
+    let mut stub = fixture("createStub");
+    stub["request"]["cookies"] = json!({"region":{"type":"EqualTo","value":"eu"}});
+    stub["request"]["headers"] = json!({"x-mode":{"type":"Present"}});
+    let (status, created) = call(&app, "POST", "/stubs", stub).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut sibling = fixture("createStub");
+    sibling["request"]["url"]["value"] = json!("/api/sibling");
+    let (_, sibling) = call(&app, "POST", "/stubs", sibling).await;
+    for suffix in ["a", "b", "c"] {
+        let mut stub = fixture("createStub");
+        stub["request"]["url"]["value"] = json!(format!("/{suffix}"));
+        assert_eq!(
+            call(&app, "POST", "/stubs", stub).await.0,
+            StatusCode::CREATED
+        );
+    }
+    // More recent traffic must not change which request is inspected.
+    assert_eq!(
+        mock_get(mock, "/a", Default::default()).await.status(),
+        StatusCode::OK
+    );
+    let matched_id = state.storage.journal.get_recent(1, 0).await.unwrap()[0].id;
+    let matched_path = format!("/journal/{matched_id}/near-misses");
+    assert_eq!(
+        call(&app, "GET", &matched_path, Value::Null).await.1,
+        json!({"closestStubs":[]})
+    );
+
+    let (status, details) = call(&app, "GET", &path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(details["closestStubs"].as_array().unwrap().len(), 3);
+    assert_eq!(details["closestStubs"][1]["stubId"], sibling["id"]);
+    let first = &details["closestStubs"][0];
+    assert_eq!(first["stubId"], created["id"]);
+    let fields = first["matchResult"]["sub_results"].as_array().unwrap();
+    assert!(fields
+        .iter()
+        .any(|f| f["field_name"] == "cookie:region" && f["result"]["is_exact"] == true));
+    assert!(fields
+        .iter()
+        .any(|f| f["field_name"] == "header:x-mode" && f["result"]["is_exact"] == false));
+    let (_, batch) = call(&app, "GET", "/near-misses", Value::Null).await;
+    assert_eq!(
+        batch["nearMisses"][0]["closestStubs"],
+        details["closestStubs"]
+    );
+
+    state.storage.journal.clear().await.unwrap();
+    assert_eq!(
+        call(&app, "GET", &path, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
 async fn seed_reset_state(app: &Router, state: &AdminState) {
     use mockpilot_core::stub::{
         graphql::GraphqlStub, grpc::GrpcStub, sse::SseStub, websocket::WebSocketStub,

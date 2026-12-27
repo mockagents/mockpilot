@@ -1,104 +1,64 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { RefreshCw, Trash2 } from 'lucide-react'
-import * as api from '../../api/client'
-import type { VersionInfo } from '../../api/types'
 import { toast } from 'sonner'
+import { resetAll } from '../../api/client'
+import { useMonitor } from '../../monitor/Monitor'
+import { number } from '../../monitor/model'
+import { Dialog } from '../common'
 
 export default function SettingsPanel() {
-  const [version, setVersion] = useState<VersionInfo | null>(null)
-  const [stubCount, setStubCount] = useState(0)
-  const [journalCount, setJournalCount] = useState(0)
-
-  useEffect(() => {
-    loadInfo()
-  }, [])
-
-  async function loadInfo() {
+  const { version, stubs, total, status, refresh, refreshing, paused, setPaused, updated, error } = useMonitor()
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  async function reset() {
+    setBusy(true)
     try {
-      const [ver, stubs, journal] = await Promise.all([
-        api.getVersion(),
-        api.listStubs(),
-        api.getJournalCount(),
-      ])
-      setVersion(ver)
-      setStubCount(stubs.total)
-      setJournalCount(journal.count)
-    } catch {
-      // Server might be offline
-    }
+      await resetAll()
+      setConfirm(false)
+      await refresh()
+      toast.success('Server reset')
+    } catch { toast.error('Reset failed. Check the server connection.') }
+    finally { setBusy(false) }
   }
-
-  async function handleResetAll() {
-    if (confirm('This will delete ALL stubs, journal entries, and reset all scenarios. Continue?')) {
-      try {
-        await api.resetAll()
-        toast.success('All state reset')
-        loadInfo()
-      } catch (e) {
-        toast.error((e as Error).message)
-      }
-    }
-  }
-
-  return (
-    <div className="p-6 max-w-2xl">
-      <h1 className="text-2xl font-bold mb-6">Settings</h1>
-
-      {/* Server info */}
-      <Section title="Server Information">
-        <InfoRow label="Name" value={version?.name || '-'} />
-        <InfoRow label="Version" value={version?.version || '-'} />
-        <InfoRow label="Active Stubs" value={stubCount.toString()} />
-        <InfoRow label="Journal Entries" value={journalCount.toString()} />
-      </Section>
-
-      {/* Danger zone */}
-      <Section title="Danger Zone" danger>
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="font-medium text-sm">Reset all state</p>
-            <p className="text-xs text-gray-500">Delete all stubs, clear journal, reset scenarios</p>
-          </div>
-          <button
-            onClick={handleResetAll}
-            className="flex items-center gap-1 px-3 py-2 bg-red-600 text-white rounded-lg text-sm hover:bg-red-700"
-          >
-            <Trash2 className="w-4 h-4" /> Reset All
-          </button>
-        </div>
-      </Section>
-
-      {/* About */}
-      <Section title="About">
-        <p className="text-sm text-gray-600">
-          MockPilot is a fast, feature-rich API mock server with a web UI, multi-protocol support,
-          and contract testing built-in. Built with Rust and React.
-        </p>
-        <div className="mt-3 flex gap-4 text-xs text-blue-600">
-          <a href="https://github.com/mockpilot/mockpilot" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a href="https://mockpilot.dev/docs" target="_blank" rel="noopener noreferrer">Documentation</a>
-        </div>
-      </Section>
-    </div>
-  )
-}
-
-function Section({ title, children, danger }: { title: string; children: React.ReactNode; danger?: boolean }) {
-  return (
-    <div className={`mb-6 bg-white rounded-lg shadow ${danger ? 'border border-red-200' : ''}`}>
-      <div className={`px-4 py-3 border-b ${danger ? 'bg-red-50' : 'bg-gray-50'}`}>
-        <h2 className={`font-semibold text-sm ${danger ? 'text-red-700' : ''}`}>{title}</h2>
+  const rows = [
+    ['Server', version ? 'MockPilot v' + version : 'MockPilot'],
+    ['Admin origin', window.location.origin],
+    ['Event stream', status],
+    ['HTTP stubs', updated ? number(stubs.length) : '—'],
+    ['Retained journal entries', updated ? number(total) : '—'],
+    ['Last successful refresh', updated ? new Date(updated).toLocaleString() : '—'],
+  ]
+  return <div className="page max-w-3xl">
+    <header className="page-heading"><h1>Settings</h1>
+      <button className="btn" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={15} /> Refresh</button>
+    </header>
+    <section className="panel p-5">
+      <h2>Server Information</h2>
+      <dl className="divide-y mt-3">
+        {rows.map(([label, value]) => <div key={label} className="flex flex-wrap justify-between gap-2 py-3">
+          <dt className="muted">{label}</dt><dd className="text-[13px] font-medium break-all">{value}</dd>
+        </div>)}
+      </dl>
+    </section>
+    <section className="panel p-5">
+      <h2>Monitoring</h2>
+      <label className="flex gap-2 items-center my-3">
+        <input type="checkbox" className="size-4 accent-indigo-600" checked={!paused} onChange={e => setPaused(!e.target.checked)} />
+        Refresh every five seconds while this tab is visible
+      </label>
+      <p className="muted">The dashboard uses recorded HTTP requests and WebSocket exchanges. MockPilot currently skips journal recording for dedicated SSE, gRPC and GraphQL responses.</p>
+    </section>
+    <section className="panel p-5">
+      <h2>Reset server</h2>
+      <p className="muted my-3">Delete all stubs, contracts and journal entries, reset scenario states and stop recording.</p>
+      <button className="btn danger" disabled={!!error || !updated} onClick={() => setConfirm(true)}><Trash2 size={15} /> Reset server</button>
+    </section>
+    {confirm && <Dialog title="Reset the entire server?" onClose={() => !busy && setConfirm(false)}>
+      <p>All protocols on {window.location.host} will lose their stubs, contracts and journal history. Recording will stop and scenario states will reset. This cannot be undone.</p>
+      <div className="actions mt-5 justify-end">
+        <button className="btn" disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
+        <button className="btn danger" disabled={busy} onClick={reset}>{busy ? 'Resetting…' : 'Reset server'}</button>
       </div>
-      <div className="p-4">{children}</div>
-    </div>
-  )
-}
-
-function InfoRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-center justify-between py-2 border-b last:border-0">
-      <span className="text-sm text-gray-500">{label}</span>
-      <span className="text-sm font-medium">{value}</span>
-    </div>
-  )
+    </Dialog>}
+  </div>
 }

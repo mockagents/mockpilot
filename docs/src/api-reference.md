@@ -166,7 +166,15 @@ Response: `200 OK` with `{"deleted": 2}`.
 GET /journal
 ```
 
-Returns all recorded request/response pairs.
+Returns a newest-first page of recorded request and response pairs in `{events, total}`. The optional `limit` defaults to 50 and is capped at 1,000. The optional `offset` defaults to zero.
+
+### Get journal summaries
+
+```
+GET /journal/summary?limit=50&offset=0
+```
+
+The [monitoring UI](monitoring.md) uses this endpoint with the same pagination and authentication as the full journal. Each event retains its ID, timestamp, stub ID, match flag, duration, method, path and available status. The endpoint removes query strings, headers, bodies and detailed match scores. Only fixed classification markers for recording proxies and response failures can appear in the summary match result. Retrieve the full event by ID to inspect the original data.
 
 ### Clear the Journal
 
@@ -195,6 +203,14 @@ GET /journal/{id}
 ```
 
 Response: `200 OK` with the journal event, or `404 Not Found`.
+
+### Compare one request with current stubs
+
+```
+GET /journal/{id}/near-misses
+```
+
+Returns `closestStubs` with up to three current HTTP patterns ordered by increasing match distance. Each entry contains `stubId`, `stubName`, `distance` and `matchResult`. The matcher uses `sub_results`, `field_name` and `is_exact` inside the result. Comparisons use request patterns only. The API returns an empty list for a match or WebSocket entry and HTTP 404 for a missing event.
 
 ### Get Near-Misses
 

@@ -256,28 +256,28 @@ impl HttpHandler {
             }
         }
 
+        let recorded_request = RecordedRequest {
+            method: method.to_string(),
+            url: incoming.url,
+            headers: incoming.headers,
+            query_params: incoming.query_params,
+            body: incoming.body,
+        };
+
         match best_match {
-            Some((mut stub, match_result)) if match_result.is_exact => {
+            Some((mut stub, mut match_result)) if match_result.is_exact => {
                 // Apply response delay BEFORE measuring duration so the journal
                 // reflects client-perceived latency, not just match time (MP-045).
                 if let Some(ref delay) = stub.response.delay {
                     apply_delay(delay).await;
                 }
-                let duration_ms = start.elapsed().as_millis() as u64;
-
-                // Build HTTP response
-                let status = StatusCode::from_u16(stub.response.status).unwrap_or(StatusCode::OK);
-
-                // Build template context for dynamic response rendering
-                let req_headers = extract_headers(&headers);
-                let req_query = extract_query_params(&uri);
-                let template_ctx = TemplateEngine::build_context(
-                    method.as_str(),
-                    &uri.to_string(),
-                    &req_headers,
-                    &req_query,
-                    incoming.body.as_deref(),
-                );
+                // Preserve the existing client-facing fallback behaviour. A
+                // rendering failure can still return a configured 2xx, so the
+                // inspector also needs a safe explanation of what failed.
+                let status = StatusCode::from_u16(stub.response.status).unwrap_or_else(|_| {
+                    match_result.explanation = Some("Response error: Invalid HTTP status.".into());
+                    StatusCode::OK
+                });
 
                 // `body_str` is the text form recorded in the journal; `body_bytes`
                 // is what goes on the wire (Base64 is decoded to real binary).
@@ -290,12 +290,21 @@ impl HttpHandler {
                                 stub.id,
                                 e
                             );
+                            match_result.explanation =
+                                Some("Response error: JSON serialization failed.".into());
                             r#"{"error":"internal mock server error"}"#.to_string()
                         });
                         let bytes = s.clone().into_bytes();
                         (s, bytes)
                     }
                     Some(ResponseBody::Template(t)) => {
+                        let template_ctx = TemplateEngine::build_context(
+                            &recorded_request.method,
+                            &recorded_request.url,
+                            &recorded_request.headers,
+                            &recorded_request.query_params,
+                            recorded_request.body.as_deref(),
+                        );
                         let s = state
                             .template_engine
                             .render(t, &template_ctx)
@@ -303,6 +312,8 @@ impl HttpHandler {
                                 // Log the full error server-side; return a generic
                                 // body so template internals don't leak to clients.
                                 tracing::warn!("Template render error for stub {}: {}", stub.id, e);
+                                match_result.explanation =
+                                    Some("Response error: Template rendering failed.".into());
                                 r#"{"error":"internal mock server error"}"#.to_string()
                             });
                         let bytes = s.clone().into_bytes();
@@ -318,6 +329,8 @@ impl HttpHandler {
                                     stub.id,
                                     e
                                 );
+                                match_result.explanation =
+                                    Some("Response error: Invalid Base64 body.".into());
                                 (String::new(), Vec::new())
                             }
                         }
@@ -325,32 +338,47 @@ impl HttpHandler {
                     _ => (String::new(), Vec::new()),
                 };
 
-                // Record serve event
-                let recorded_request = RecordedRequest {
-                    method: method.to_string(),
-                    url: uri.to_string(),
-                    headers: extract_headers(&headers),
-                    query_params: extract_query_params(&uri),
-                    body: incoming.body,
-                };
-
-                let recorded_response = RecordedResponse {
-                    status: stub.response.status,
-                    headers: stub
-                        .response
-                        .headers
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.join(", ")))
-                        .collect(),
-                    body: Some(body_str.clone()),
+                // Build before journaling so an invalid header records the
+                // actual 500 fallback instead of the configured mock response.
+                let mut builder = axum::http::Response::builder().status(status);
+                for (name, values) in &stub.response.headers {
+                    for value in values {
+                        builder = builder.header(name, value);
+                    }
+                }
+                let (response, recorded) = match builder.body(Body::from(body_bytes)) {
+                    Ok(response) => (
+                        response,
+                        RecordedResponse {
+                            status: status.as_u16(),
+                            // Keep the configured header casing in the journal.
+                            headers: stub
+                                .response
+                                .headers
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.join(", ")))
+                                .collect(),
+                            body: Some(body_str),
+                        },
+                    ),
+                    Err(_) => {
+                        match_result.explanation =
+                            Some("Response error: Invalid HTTP headers.".into());
+                        let response = axum::http::Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("Internal error"))
+                            .unwrap();
+                        let recorded = recorded_response(&response, "Internal error".into());
+                        (response, recorded)
+                    }
                 };
 
                 let event = ServeEvent::matched(
                     stub.id,
                     recorded_request,
-                    recorded_response,
+                    recorded,
                     match_result,
-                    duration_ms,
+                    start.elapsed().as_millis() as u64,
                 );
                 record_journal(&state, &event).await;
 
@@ -369,81 +397,77 @@ impl HttpHandler {
                 stub.record_hit();
                 let _ = state.storage.stubs.update(&stub).await;
 
-                // Build response with headers
-                let mut response = axum::http::Response::builder().status(status);
-                for (name, values) in &stub.response.headers {
-                    for value in values {
-                        response = response.header(name, value);
-                    }
-                }
-                response.body(Body::from(body_bytes)).unwrap_or_else(|_| {
-                    axum::http::Response::builder()
-                        .status(StatusCode::INTERNAL_SERVER_ERROR)
-                        .body(Body::from("Internal error"))
-                        .unwrap()
-                })
+                response
             }
             _ => {
                 // No match found — check if recording proxy is active
-                let recording = state.recording_state.read().await;
-                let proxy_result = if recording.active {
-                    let target_url = recording.target_url.clone();
-                    let url_filters = recording.url_filters.clone();
-                    drop(recording);
+                let target = {
+                    let recording = state.recording_state.read().await;
+                    let filters = &recording.url_filters;
+                    (recording.active
+                        && (filters.is_empty() || filters.iter().any(|f| uri.path().contains(f))))
+                    .then(|| recording.target_url.clone())
+                };
 
-                    // Check URL filters — if filters set, only proxy matching URLs
-                    let path = uri.path();
-                    let should_proxy =
-                        url_filters.is_empty() || url_filters.iter().any(|f| path.contains(f));
-
-                    if should_proxy {
-                        proxy_to_target(
-                            &state,
-                            &target_url,
-                            &method,
-                            &uri,
-                            &headers,
-                            &body,
-                            &incoming,
-                        )
-                        .await
-                    } else {
-                        None
-                    }
+                let proxy_result = if let Some(target_url) = &target {
+                    proxy_to_target(
+                        &state,
+                        target_url,
+                        &method,
+                        &uri,
+                        &headers,
+                        &body,
+                        &recorded_request,
+                    )
+                    .await
                 } else {
-                    drop(recording);
                     None
                 };
 
-                if let Some(proxy_response) = proxy_result {
-                    return proxy_response;
+                let (response, body_text, result) =
+                    if let Some((response, body_text)) = proxy_result {
+                        (
+                            response,
+                            body_text,
+                            MatchResult::no_match("Proxied to recording target"),
+                        )
+                    } else {
+                        const NOT_FOUND: &str =
+                            r#"{"status":"error","message":"No matching stub found"}"#;
+                        let response = axum::http::Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .header("Content-Type", "application/json")
+                            .body(Body::from(NOT_FOUND))
+                            .unwrap();
+                        let result = if target.is_some() {
+                            MatchResult::no_match("Recording target request failed")
+                        } else {
+                            best_match.map(|(_, r)| r).unwrap_or_else(|| {
+                                MatchResult::no_match("No candidate stubs for this request")
+                            })
+                        };
+                        (response, NOT_FOUND.to_owned(), result)
+                    };
+                let mut event = ServeEvent::unmatched(recorded_request, result);
+                let mut recorded = recorded_response(&response, body_text);
+                if target.is_some() {
+                    let processor = state.recording_processor.read().await;
+                    processor.redact_journal_headers(&mut event.request, &mut recorded);
                 }
-
-                // Record as unmatched
-                let recorded_request = RecordedRequest {
-                    method: method.to_string(),
-                    url: uri.to_string(),
-                    headers: extract_headers(&headers),
-                    query_params: extract_query_params(&uri),
-                    body: incoming.body,
-                };
-
-                let match_result = best_match
-                    .map(|(_, r)| r)
-                    .unwrap_or_else(|| MatchResult::no_match("No stubs configured"));
-
-                let event = ServeEvent::unmatched(recorded_request, match_result);
+                event.response = Some(recorded);
+                event.duration_ms = Some(start.elapsed().as_millis() as u64);
                 record_journal(&state, &event).await;
-
-                axum::http::Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(
-                        r#"{"status":"error","message":"No matching stub found"}"#,
-                    ))
-                    .unwrap()
+                response
             }
         }
+    }
+}
+
+fn recorded_response(response: &axum::response::Response, body: String) -> RecordedResponse {
+    RecordedResponse {
+        status: response.status().as_u16(),
+        headers: extract_headers(response.headers()),
+        body: Some(body),
     }
 }
 
@@ -455,8 +479,8 @@ async fn proxy_to_target(
     uri: &Uri,
     headers: &HeaderMap,
     body: &axum::body::Bytes,
-    incoming: &mockpilot_core::matching::request_matcher::IncomingRequest,
-) -> Option<axum::http::Response<Body>> {
+    request: &RecordedRequest,
+) -> Option<(axum::http::Response<Body>, String)> {
     let target = format!(
         "{}{}{}",
         target_url.trim_end_matches('/'),
@@ -511,7 +535,7 @@ async fn proxy_to_target(
     // Read the body as bytes so binary responses survive (MP-018). Keep a text
     // form for the journal/recorded stub: UTF-8 as-is, otherwise base64.
     let resp_bytes = response.bytes().await.unwrap_or_default();
-    let (resp_body, is_binary) = match std::str::from_utf8(&resp_bytes) {
+    let (mut resp_body, is_binary) = match std::str::from_utf8(&resp_bytes) {
         Ok(s) => (s.to_string(), false),
         Err(_) => {
             use base64::Engine;
@@ -523,23 +547,13 @@ async fn proxy_to_target(
     };
 
     // Record the interaction
-    let recorded_request = RecordedRequest {
-        method: method.to_string(),
-        url: uri.to_string(),
-        headers: extract_headers(headers),
-        query_params: extract_query_params(uri),
-        body: incoming.body.clone(),
-    };
-
-    let recorded_response = RecordedResponse {
-        status: resp_status,
-        headers: resp_headers.clone(),
-        body: Some(resp_body.clone()),
-    };
-
     let interaction = RecordedInteraction {
-        request: recorded_request.clone(),
-        response: recorded_response.clone(),
+        request: request.clone(),
+        response: RecordedResponse {
+            status: resp_status,
+            headers: resp_headers.clone(),
+            body: Some(resp_body.clone()),
+        },
         recorded_at: chrono::Utc::now(),
     };
 
@@ -568,13 +582,6 @@ async fn proxy_to_target(
         rec.interactions_captured += 1;
     }
 
-    // Record serve event for the journal
-    let event = ServeEvent::unmatched(
-        recorded_request,
-        MatchResult::no_match("Proxied to recording target"),
-    );
-    record_journal(state, &event).await;
-
     // Build response to return to client
     let status = StatusCode::from_u16(resp_status).unwrap_or(StatusCode::OK);
     let mut response_builder = axum::http::Response::builder().status(status);
@@ -585,16 +592,16 @@ async fn proxy_to_target(
         }
     }
 
-    Some(
-        response_builder
-            .body(Body::from(resp_bytes))
-            .unwrap_or_else(|_| {
-                axum::http::Response::builder()
-                    .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .body(Body::from("Proxy error"))
-                    .unwrap()
-            }),
-    )
+    let response = response_builder
+        .body(Body::from(resp_bytes))
+        .unwrap_or_else(|_| {
+            resp_body = "Proxy error".into();
+            axum::http::Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .body(Body::from("Proxy error"))
+                .unwrap()
+        });
+    Some((response, resp_body))
 }
 
 /// Write a journal event, then enforce the configured retention cap (MP-035).

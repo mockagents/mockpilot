@@ -167,7 +167,15 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         .route("/journal", get(handlers::journal::get_journal))
         .route("/journal", delete(handlers::journal::clear_journal))
         .route("/journal/count", get(handlers::journal::count_journal))
+        .route(
+            "/journal/summary",
+            get(handlers::journal_summary::get_summary),
+        )
         .route("/journal/{id}", get(handlers::journal::get_event))
+        .route(
+            "/journal/{id}/near-misses",
+            get(handlers::journal::get_event_near_misses),
+        )
         // Scenarios
         .route("/scenarios", get(handlers::scenarios::list_scenarios))
         .route(
@@ -329,6 +337,11 @@ pub(crate) mod auth_tests {
         for (method, path) in [
             ("GET", "/stubs"),
             ("GET", "/journal"),
+            ("GET", "/journal/summary"),
+            (
+                "GET",
+                "/journal/00000000-0000-0000-0000-000000000000/near-misses",
+            ),
             ("GET", "/ws"),
             ("GET", "/__admin/uievil"),
             ("POST", "/reset?confirm=true"),

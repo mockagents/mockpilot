@@ -333,4 +333,105 @@ async fn test_unmatched_request_journal() {
         !events[0].was_matched,
         "journal entry should be marked as unmatched"
     );
+    assert!(events[0].duration_ms.is_some());
+    let recorded = events[0].response.as_ref().unwrap();
+    assert_eq!(recorded.status, 404);
+    assert_eq!(recorded.headers["content-type"], "application/json");
+    assert_eq!(recorded.body.as_deref(), Some(body.as_str()));
+}
+
+#[tokio::test]
+async fn journal_records_response_failures_without_changing_the_mock_fallback() {
+    let state = create_test_state();
+    let malformed = ResponseDefinition {
+        status: 202,
+        body: Some(ResponseBody::Template("{{#if private_detail}}".into())),
+        ..Default::default()
+    };
+    let invalid_header = ResponseDefinition {
+        status: 201,
+        headers: [("x-test".into(), vec!["bad\nheader".into()])].into(),
+        ..Default::default()
+    };
+    for (path, definition, expected_status, expected_body) in [
+        (
+            "/template",
+            malformed,
+            202,
+            r#"{"error":"internal mock server error"}"#,
+        ),
+        ("/header", invalid_header, 500, "Internal error"),
+    ] {
+        let request = make_request_pattern(Some(HttpMethod::Get), UrlPattern::UrlPath(path.into()));
+        let stub = StubMapping::new(request, definition);
+        insert_stub(&state, &stub).await;
+        let response = send_request(&state, Method::GET, path, HeaderMap::new(), b"").await;
+        assert_eq!(response.status(), expected_status);
+        assert_eq!(response_body_string(response).await, expected_body);
+        let events = state.storage.journal.get_recent(1, 0).await.unwrap();
+        let event = &events[0];
+        assert!(event.was_matched);
+        assert_eq!(event.stub_id, Some(stub.id));
+        let recorded = event.response.as_ref().unwrap();
+        assert_eq!(recorded.status, expected_status);
+        assert_eq!(recorded.body.as_deref(), Some(expected_body));
+        assert!(recorded.headers.is_empty());
+        let reason = event
+            .match_result
+            .as_ref()
+            .unwrap()
+            .explanation
+            .as_deref()
+            .unwrap();
+        assert!(reason.starts_with("Response error: "));
+        assert!(!reason.contains("private_detail"));
+    }
+}
+
+#[tokio::test]
+async fn journal_records_proxy_response_and_omits_sensitive_headers() {
+    let state = create_test_state();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/example",
+        axum::routing::get(|| async {
+            (
+                StatusCode::ACCEPTED,
+                [("set-cookie", "private"), ("x-private", "private")],
+                "accepted",
+            )
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    *state.recording_state.write().await = RecordingState::new(&target);
+    state
+        .recording_processor
+        .write()
+        .await
+        .add_sensitive_header("X-Private");
+    let mut headers = HeaderMap::new();
+    headers.insert("x-private", "private".parse().unwrap());
+    let response = send_request(&state, Method::GET, "/example", headers, b"").await;
+    server.abort();
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(response.headers()["set-cookie"], "private");
+    assert_eq!(response.headers()["x-private"], "private");
+    assert_eq!(response_body_string(response).await, "accepted");
+    let events = state.storage.journal.get_recent(10, 0).await.unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert!(!event.was_matched);
+    assert!(event.duration_ms.is_some());
+    assert_eq!(
+        event.match_result.as_ref().unwrap().explanation.as_deref(),
+        Some("Proxied to recording target")
+    );
+    let recorded = event.response.as_ref().unwrap();
+    assert_eq!(recorded.status, 202);
+    assert_eq!(recorded.body.as_deref(), Some("accepted"));
+    assert!(!recorded.headers.contains_key("set-cookie"));
+    assert!(!recorded.headers.contains_key("x-private"));
+    assert!(!event.request.headers.contains_key("x-private"));
 }

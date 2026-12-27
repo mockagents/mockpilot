@@ -17,13 +17,13 @@ export interface StubMapping {
 }
 
 export interface RequestPattern {
-  method?: string
+  method?: string | null
   url: UrlPattern
   headers: Record<string, StringPattern>
-  queryParams: Record<string, StringPattern>
+  query_params: Record<string, StringPattern>
   cookies: Record<string, StringPattern>
-  bodyPatterns: StringPattern[]
-  pathParams: Record<string, StringPattern>
+  body_patterns: StringPattern[]
+  path_params: Record<string, StringPattern>
 }
 
 export type UrlPattern =
@@ -73,13 +73,13 @@ export interface ScenarioRef {
 
 export interface ServeEvent {
   id: string
-  stubId?: string
+  stubId?: string | null
   request: RecordedRequest
-  response?: RecordedResponse
+  response?: RecordedResponse | null
   wasMatched: boolean
   matchResult?: MatchResult
   timestamp: string
-  durationMs?: number
+  durationMs?: number | null
 }
 
 export interface RecordedRequest {
@@ -98,15 +98,15 @@ export interface RecordedResponse {
 
 export interface MatchResult {
   distance: number
-  isExact: boolean
-  explanation?: string
-  subResults: WeightedMatchResult[]
+  is_exact: boolean
+  explanation?: string | null
+  sub_results: WeightedMatchResult[]
 }
 
 export interface WeightedMatchResult {
   result: MatchResult
   weight: number
-  fieldName: string
+  field_name: string
 }
 
 export interface Scenario {
@@ -128,4 +128,11 @@ export interface RecordingState {
   startedAt?: string
   interactionsCaptured: number
   urlFilters: string[]
+}
+
+export interface StubMatchDetail {
+  stubId: string
+  stubName?: string | null
+  distance: number
+  matchResult: MatchResult
 }
