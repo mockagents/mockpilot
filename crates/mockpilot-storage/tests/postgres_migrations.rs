@@ -54,7 +54,7 @@ async fn migrations_create_all_tables_and_reopen_without_losing_stubs() {
     assert_eq!(restored.response.status, 201);
     assert_eq!(
         serde_json::to_value(restored.response.body).unwrap(),
-        serde_json::to_value(stub.response.body).unwrap()
+        serde_json::to_value(&stub.response.body).unwrap()
     );
     // PostgreSQL cannot store NUL in a text column. Force a genuine later
     // statement error after inserting a new row and replacing an existing row

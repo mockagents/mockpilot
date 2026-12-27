@@ -114,9 +114,9 @@ pub(crate) fn patterns(
             // HTTP names must be tokens. Never generate an impossible matcher
             // for a malformed field name (e.g. a name containing whitespace).
             if location == "header"
-                && !name.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
-                })
+                && !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
             {
                 return Err(error(format!("invalid HTTP header name: {}", data.name)));
             }

@@ -1,0 +1,4 @@
+# Keep MkDocs on the 1.x line supported by Material. Update these pins together
+# after a strict build and desktop/mobile preview.
+mkdocs==1.6.1
+mkdocs-material==9.7.6

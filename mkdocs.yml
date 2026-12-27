@@ -1,0 +1,99 @@
+site_name: MockPilot
+site_description: Mock APIs, simulate failures, and test integrations with a Rust-powered service virtualization platform.
+site_url: https://mockagents.github.io/mockpilot/
+repo_url: https://github.com/mockagents/mockpilot
+repo_name: mockagents/mockpilot
+edit_uri: edit/main/docs/src/
+docs_dir: docs/src
+site_dir: site
+exclude_docs: |
+  SUMMARY.md
+  introduction.md
+  getting-started.md
+
+theme:
+  name: material
+  language: en
+  font: false
+  logo: assets/mockpilot-mark.svg
+  favicon: assets/mockpilot-mark.svg
+  icon:
+    repo: fontawesome/brands/github
+  palette:
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+
+plugins:
+  - search
+
+extra_css:
+  - stylesheets/extra.css
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Quickstart: quickstart.md
+      - Installation: installation.md
+      - Configuration: configuration.md
+      - Security: security.md
+  - Building mocks:
+      - Stub matching: stub-matching.md
+      - Response templating: response-templating.md
+      - Scenarios: scenarios.md
+      - Recording and playback: recording-playback.md
+      - Contract testing: contract-testing.md
+      - OpenAPI import: openapi-import.md
+  - Protocols:
+      - HTTP: protocols/http.md
+      - WebSocket: protocols/websocket.md
+      - Server-Sent Events: protocols/sse.md
+      - gRPC: protocols/grpc.md
+      - GraphQL: protocols/graphql.md
+  - Deployment:
+      - Docker: deployment/docker.md
+      - Desktop (in development): deployment/desktop.md
+  - Migration:
+      - From WireMock: migration/from-wiremock.md
+      - From MockServer: migration/from-mockserver.md
+  - Reference:
+      - Admin API: api-reference.md
+      - Testcontainers: testcontainers.md
+
+validation:
+  links:
+    anchors: warn
+
+markdown_extensions:
+  - tables
+  - attr_list
+  - md_in_html
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.tabbed:
+      alternate_style: true
+  - toc:
+      permalink: true

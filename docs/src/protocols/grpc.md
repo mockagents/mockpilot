@@ -1,19 +1,20 @@
 # gRPC Protocol
 
-MockPilot supports gRPC mocking using JSON encoding (gRPC+JSON). This lets you mock gRPC services without needing protobuf compilation or reflection services. Requests and responses are plain JSON.
+MockPilot offers JSON-based mocks using gRPC-style service and method paths. Requests and responses are plain JSON; this is not a binary protobuf gRPC server.
 
 ## How It Works
 
-gRPC uses HTTP/2 with POST requests to `/{service}/{method}`. MockPilot matches on the service name and method name, and optionally on the JSON request body. Responses are returned as JSON.
+Send a POST request to `/{service}/{method}` with `Content-Type: application/grpc+json`. MockPilot matches the service name and method name, and optionally the JSON request body. Responses contain plain JSON and a `grpc-status` response header.
 
-**Note**: MockPilot supports gRPC+JSON encoding only, not binary protobuf. This is sufficient for most testing scenarios and avoids the complexity of proto compilation.
+**Scope**: Use this interface for clients that explicitly support MockPilot's plain JSON encoding. Standard protobuf clients, gRPC message framing, and reflection are not covered by this interface.
 
 ## Creating a gRPC Stub
 
 ```bash
-curl -X POST http://localhost:8081/graphql/stubs \
+curl -X POST http://127.0.0.1:8081/grpc/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "name": "GetUser gRPC stub",
     "service": "mypackage.UserService",
     "method": "GetUser",
@@ -37,8 +38,11 @@ curl -X POST http://localhost:8081/graphql/stubs \
 
 ## gRPC Stub Fields
 
+Include the nil UUID when creating a stub; the server replaces it with a new ID.
+
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
+| `id` | UUID string | Yes | -- | Use `00000000-0000-0000-0000-000000000000` to assign a new ID on creation |
 | `name` | string | No | null | Human-readable name |
 | `service` | string | Yes | -- | Fully qualified service name (e.g., `mypackage.UserService`) |
 | `method` | string | Yes | -- | Method name (e.g., `GetUser`) |
@@ -91,9 +95,10 @@ You can use any of MockPilot's 15 pattern types:
 Return a gRPC error with a non-zero status code:
 
 ```bash
-curl -X POST http://localhost:8081/graphql/stubs \
+curl -X POST http://127.0.0.1:8081/grpc/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "service": "mypackage.UserService",
     "method": "GetUser",
     "requestMatch": {
@@ -115,9 +120,10 @@ Mock a complete gRPC service:
 
 ```bash
 # GetUser
-curl -X POST http://localhost:8081/graphql/stubs \
+curl -X POST http://127.0.0.1:8081/grpc/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "service": "mypackage.UserService",
     "method": "GetUser",
     "responseJson": {"id": "1", "name": "Alice"},
@@ -125,9 +131,10 @@ curl -X POST http://localhost:8081/graphql/stubs \
   }'
 
 # CreateUser
-curl -X POST http://localhost:8081/graphql/stubs \
+curl -X POST http://127.0.0.1:8081/grpc/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "service": "mypackage.UserService",
     "method": "CreateUser",
     "responseJson": {"id": "2", "name": "Bob", "created": true},
@@ -135,9 +142,10 @@ curl -X POST http://localhost:8081/graphql/stubs \
   }'
 
 # ListUsers
-curl -X POST http://localhost:8081/graphql/stubs \
+curl -X POST http://127.0.0.1:8081/grpc/stubs \
   -H "Content-Type: application/json" \
   -d '{
+    "id": "00000000-0000-0000-0000-000000000000",
     "service": "mypackage.UserService",
     "method": "ListUsers",
     "responseJson": {

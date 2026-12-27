@@ -31,3 +31,7 @@ Thumbs.db
 **/*.egg-info/
 **/.pytest_cache/
 **/*.tsbuildinfo
+
+# Documentation website
+/site/
+/.venv-docs/
