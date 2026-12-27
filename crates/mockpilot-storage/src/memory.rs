@@ -647,6 +647,8 @@ impl Default for InMemoryGrpcStubStore {
 /// Create a complete in-memory storage instance.
 pub fn create_memory_storage() -> crate::Storage {
     crate::Storage {
+        isolation: ResetIsolation::default(),
+        reset_backend: ResetBackend::Memory,
         stubs: Box::new(InMemoryStubStore::new()),
         journal: Box::new(InMemoryJournalStore::new()),
         scenarios: Box::new(InMemoryScenarioStore::new()),

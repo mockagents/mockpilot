@@ -107,6 +107,7 @@ pub async fn start_recording(
     // get written verbatim into recorded stubs.
     {
         let mut processor = state.recording_processor.write().await;
+        processor.reset();
         processor.clear_session_sensitive_headers();
         for header in &req.sensitive_headers {
             processor.add_sensitive_header(header);

@@ -215,3 +215,7 @@ jobs:
         run: >-
           cargo +1.96.0 test -p mockpilot-storage --features postgres
           --test postgres_migrations --locked -- --ignored
+      - name: Verify transactional reset, concurrent recording and restart isolation
+        run: >-
+          cargo +1.96.0 test -p mockpilot-admin --features postgres
+          --test api_contract --locked plan09_postgres -- --ignored

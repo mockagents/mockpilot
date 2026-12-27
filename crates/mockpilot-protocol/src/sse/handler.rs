@@ -1,7 +1,7 @@
 use axum::http::{HeaderMap, Uri};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use futures_util::stream::Stream;
+use futures_util::stream::{Stream, StreamExt};
 use mockpilot_core::stub::sse::SseStub;
 use mockpilot_storage::traits::Storage;
 use std::convert::Infallible;
@@ -38,7 +38,17 @@ impl SseHandler {
 
         tracing::info!("SSE stub matched: id={}, url={}", stub.id, stub.url_pattern);
 
-        let stream = create_sse_stream(stub);
+        // The HTTP handler holds the admission gate during this lookup.
+        // Stop existing streams on successful reset instead of keeping
+        // an obsolete repeating stub alive indefinitely.
+        let mut session = storage.isolation.subscribe();
+        let stream = create_sse_stream(stub).take_until(async move {
+            // Dropping the last Storage owner is not a reset notification
+            // (standalone handler callers may stream after dropping storage).
+            if session.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        });
         let sse = Sse::new(stream).keep_alive(KeepAlive::default());
         Some(sse.into_response())
     }

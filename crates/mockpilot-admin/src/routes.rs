@@ -93,6 +93,65 @@ async fn require_api_key(
     }
 }
 
+/// The reset boundary is shared by both listeners. Serialize admin mutations
+/// (including recording start/stop) against mock requests and other mutations;
+/// reads cannot observe a half-cleared state. Once admitted, finish the
+/// operation even if its HTTP client disconnects: SQLite blocking tasks cannot
+/// be cancelled by dropping their async waiter.
+async fn isolate_request(
+    axum::extract::State(state): axum::extract::State<Arc<AdminState>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::extract::FromRequest;
+    use axum::http::Method;
+    use axum::response::IntoResponse;
+
+    // Health, UI assets and the read-only admin event socket need no storage.
+    let path = req.uri().path();
+    if matches!(path, "/health" | "/version" | "/ws")
+        || path == "/__admin/ui"
+        || path.starts_with("/__admin/ui/")
+    {
+        return next.run(req).await;
+    }
+    // Buffer JSON-bearing requests with the existing Axum limit before
+    // admission. A client slowly uploading a body must not hold the gate
+    // and prevent reset (or all mock traffic) from making progress.
+    let req = if matches!(*req.method(), Method::POST | Method::PUT | Method::PATCH) {
+        let (parts, body) = req.into_parts();
+        let mut body_request = axum::extract::Request::new(body);
+        *body_request.extensions_mut() = parts.extensions.clone();
+        let bytes = match axum::body::Bytes::from_request(body_request, &state).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error.into_response(),
+        };
+        axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+    } else {
+        req
+    };
+    let gate = state.storage.isolation.gate.clone();
+    let result = if matches!(*req.method(), Method::GET | Method::HEAD) {
+        let guard = gate.read_owned().await;
+        tokio::spawn(async move {
+            let _guard = guard;
+            next.run(req).await
+        })
+        .await
+    } else {
+        let guard = gate.write_owned().await;
+        tokio::spawn(async move {
+            let _guard = guard;
+            next.run(req).await
+        })
+        .await
+    };
+    result.unwrap_or_else(|error| {
+        tracing::error!("Admin request task failed: {error}");
+        crate::error::ApiError::internal().into_response()
+    })
+}
+
 /// Build the admin API router with all endpoints.
 pub fn admin_router(state: Arc<AdminState>) -> Router {
     Router::new()
@@ -212,6 +271,11 @@ pub fn admin_router(state: Arc<AdminState>) -> Router {
         .route("/__admin/ui", get(handlers::ui::serve_ui_index))
         .route("/__admin/ui/", get(handlers::ui::serve_ui_index))
         .route("/__admin/ui/{*path}", get(handlers::ui::serve_ui_assets))
+        // Authenticate and apply the body limit before entering the gate.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            isolate_request,
+        ))
         // Cap request bodies (e.g. /stubs/batch, /openapi/import) so a huge
         // payload can't exhaust process memory. 16 MiB covers large specs.
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))

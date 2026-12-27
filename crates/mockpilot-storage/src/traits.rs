@@ -123,8 +123,50 @@ pub trait GrpcStubStore: Send + Sync + 'static {
     async fn clear(&self) -> StorageResult<()>;
 }
 
+/// Backend-specific reset implementation; SQL backends must use one transaction
+/// across all tables, not independent store operations.
+pub(crate) enum ResetBackend {
+    Memory,
+    Sqlite(crate::sqlite::SqlitePool),
+    #[cfg(feature = "postgres")]
+    Postgres(crate::postgres::PostgresPool),
+}
+
+/// Shared request admission and session invalidation for a single server.
+/// Mock requests hold a read guard until all their writes complete; admin
+/// mutations hold a write guard. Both listeners share the same Storage.
+pub struct ResetIsolation {
+    pub gate: std::sync::Arc<tokio::sync::RwLock<()>>,
+    sessions: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for ResetIsolation {
+    fn default() -> Self {
+        Self {
+            gate: Default::default(),
+            sessions: tokio::sync::watch::channel(0).0,
+        }
+    }
+}
+
+impl ResetIsolation {
+    /// Subscribe while holding the gate, so lookup and subscription belong to
+    /// the same generation. Successful reset invalidates long-lived streams.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.sessions.subscribe()
+    }
+
+    /// Call only under the exclusive gate, after durable reset has succeeded.
+    pub fn invalidate_sessions(&self) {
+        self.sessions
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+}
+
 /// Unified storage facade that holds all store implementations.
 pub struct Storage {
+    pub isolation: ResetIsolation,
+    pub(crate) reset_backend: ResetBackend,
     pub stubs: Box<dyn StubStore>,
     pub journal: Box<dyn JournalStore>,
     pub scenarios: Box<dyn ScenarioStore>,
@@ -133,4 +175,33 @@ pub struct Storage {
     pub websocket_stubs: Box<dyn WebSocketStubStore>,
     pub graphql_stubs: Box<dyn GraphqlStubStore>,
     pub grpc_stubs: Box<dyn GrpcStubStore>,
+}
+
+impl Storage {
+    /// Reset all persisted state while retaining scenario definitions.
+    /// The caller must hold the exclusive isolation gate through publication
+    /// of the new router/session state. Direct store access is not gated.
+    pub async fn reset_stores(&self) -> StorageResult<()> {
+        match &self.reset_backend {
+            ResetBackend::Memory => {
+                // Built-in memory stores are infallible and do not suspend.
+                // Keep contract errors ahead of the other stores (including
+                // the injectable contract-store adapter used by route tests).
+                for contract in self.contracts.get_all().await? {
+                    self.contracts.delete(&contract.id).await?;
+                }
+                self.stubs.clear().await?;
+                self.journal.clear().await?;
+                self.scenarios.reset_all().await?;
+                self.sse_stubs.clear().await?;
+                self.websocket_stubs.clear().await?;
+                self.graphql_stubs.clear().await?;
+                self.grpc_stubs.clear().await?;
+                Ok(())
+            }
+            ResetBackend::Sqlite(pool) => crate::sqlite::reset_stores(pool.clone()).await,
+            #[cfg(feature = "postgres")]
+            ResetBackend::Postgres(pool) => crate::postgres::reset_stores(pool).await,
+        }
+    }
 }

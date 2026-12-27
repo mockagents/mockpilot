@@ -594,10 +594,626 @@ async fn reset_contract_storage_errors_are_reported_before_clearing_stubs() {
             call(&app, "POST", "/stubs", fixture("createStub")).await.0,
             StatusCode::CREATED
         );
+        *state.recording_state.write().await = RecordingState::new("https://example.com");
+        let generation = state.storage.isolation.subscribe();
         let (status, error) = call(&app, "POST", "/reset?confirm=true", Value::Null).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+        assert!(state.recording_state.read().await.active);
+        assert!(!generation.has_changed().unwrap());
         assert!(error["error"].is_string());
         assert!(!error.to_string().contains("private-store-detail"));
         assert_eq!(state.storage.stubs.get_all().await.unwrap().len(), 1);
     }
+}
+
+// PLAN-09: use the production admin Router and HTTP handler with the same
+// Storage, router and recording objects, just as both real listeners do.
+fn mock_state(state: &Arc<AdminState>) -> Arc<mockpilot_protocol::http::handler::AppState> {
+    Arc::new(mockpilot_protocol::http::handler::AppState {
+        storage: state.storage.clone(),
+        router: state.router.clone(),
+        template_engine: Arc::new(mockpilot_core::template::TemplateEngine::new()),
+        recording_state: state.recording_state.clone(),
+        recording_processor: state.recording_processor.clone(),
+        http_client: Default::default(),
+        journal_max_entries: 100,
+    })
+}
+
+async fn mock_get(
+    state: Arc<mockpilot_protocol::http::handler::AppState>,
+    path: &str,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    mockpilot_protocol::http::handler::HttpHandler::handle_request(
+        axum::extract::State(state),
+        axum::http::Method::GET,
+        path.parse().unwrap(),
+        headers,
+        Default::default(),
+    )
+    .await
+}
+
+async fn seed_reset_state(app: &Router, state: &AdminState) {
+    use mockpilot_core::stub::{
+        graphql::GraphqlStub, grpc::GrpcStub, sse::SseStub, websocket::WebSocketStub,
+        ResponseDefinition,
+    };
+    let mut stub = fixture("createStub");
+    stub["scenario"] = json!({"name":"isolation", "newState":"Advanced"});
+    assert_eq!(
+        call(app, "POST", "/stubs", stub).await.0,
+        StatusCode::CREATED
+    );
+    let mut scenario = Scenario::new("isolation");
+    scenario.namespace = Some("preserved-namespace".into());
+    scenario
+        .states
+        .push(mockpilot_core::scenario::ScenarioState {
+            name: "Advanced".into(),
+            description: Some("Retain definition".into()),
+            position: None,
+        });
+    scenario.timeout = Some(mockpilot_core::scenario::ScenarioTimeout {
+        duration_seconds: 3600,
+        target_state: "Advanced".into(),
+    });
+    scenario.transition_to("Advanced");
+    state
+        .storage
+        .scenarios
+        .create_or_update(&scenario)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            "/contracts",
+            json!({
+                "id": Uuid::new_v4(), "name":"isolation contract",
+                "interactions":[], "createdAt":"2026-12-26T00:00:00Z"
+            })
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let mut sse = SseStub::new("/events".into());
+    sse.repeat = true;
+    sse.events.push(mockpilot_core::stub::sse::SseEvent {
+        data: "old event".into(),
+        delay_ms: 60_000,
+        event_type: None,
+        id: None,
+    });
+    state.storage.sse_stubs.insert(&sse).await.unwrap();
+    let mut websocket = WebSocketStub::new("/socket".into());
+    websocket.on_connect = Some("old-session".into());
+    websocket
+        .exchanges
+        .push(mockpilot_core::stub::websocket::MessageExchange {
+            request_pattern: mockpilot_core::matching::StringPattern::EqualTo("old-message".into()),
+            response: "old-response".into(),
+            delay_ms: Some(60_000),
+        });
+    state
+        .storage
+        .websocket_stubs
+        .insert(&websocket)
+        .await
+        .unwrap();
+    state
+        .storage
+        .graphql_stubs
+        .insert(&GraphqlStub::new(ResponseDefinition::default()))
+        .await
+        .unwrap();
+    state
+        .storage
+        .grpc_stubs
+        .insert(&GrpcStub::new("Service".into(), "Method".into(), json!({})))
+        .await
+        .unwrap();
+    assert_eq!(
+        call(
+            app,
+            "POST",
+            "/recording/start",
+            json!({
+                "targetUrl":"https://example.com", "urlFilters":["/proxy"],
+                "sensitiveHeaders":["X-Session-Secret"]
+            })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+}
+
+async fn reset_snapshot(storage: &Storage) -> Value {
+    json!({
+        "stubs": storage.stubs.get_all().await.unwrap(),
+        "journal": storage.journal.get_recent(100, 0).await.unwrap(),
+        "contracts": storage.contracts.get_all().await.unwrap(),
+        "scenarios": storage.scenarios.get_all().await.unwrap(),
+        "sse": storage.sse_stubs.get_all().await.unwrap(),
+        "ws": storage.websocket_stubs.get_all().await.unwrap(),
+        "graphql": storage.graphql_stubs.get_all().await.unwrap(),
+        "grpc": storage.grpc_stubs.get_all().await.unwrap(),
+    })
+}
+
+async fn assert_reset_storage(storage: &Storage, before: &Value) {
+    let after = reset_snapshot(storage).await;
+    for key in [
+        "stubs",
+        "journal",
+        "contracts",
+        "sse",
+        "ws",
+        "graphql",
+        "grpc",
+    ] {
+        assert_eq!(after[key], json!([]), "remaining {key}");
+    }
+    let mut expected = before["scenarios"].clone();
+    expected[0]["currentState"] = json!("Started");
+    expected[0]["lastTransitionAt"] = after["scenarios"][0]["lastTransitionAt"].clone();
+    assert_eq!(after["scenarios"], expected);
+}
+
+async fn concurrent_reset(storage: Storage) -> Value {
+    use mockpilot_core::journal::{RecordedRequest, RecordedResponse};
+    use mockpilot_core::recording::RecordedInteraction;
+    use tokio::sync::Notify;
+    use tokio::time::{timeout, Duration};
+    let (app, state) = application_with_storage(storage);
+    *state.recording_processor.write().await =
+        RecordingProcessor::new(vec!["x-base-secret".into()], true);
+    seed_reset_state(&app, &state).await;
+    let mock = mock_state(&state);
+    let before = reset_snapshot(&state.storage).await;
+    // The repeating SSE response has already selected a stub, but has not
+    // emitted its delayed event yet. Reset must terminate it without waiting.
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("accept", "text/event-stream".parse().unwrap());
+    let sse = mock_get(mock.clone(), "/events", headers).await;
+    assert_eq!(sse.status(), StatusCode::OK);
+
+    // Establish a real upgraded mock WebSocket before reset, then leave an
+    // exchange pending. Its old-generation journal must never reappear.
+    use futures_util::{SinkExt, StreamExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket_url = format!("ws://{}/socket", listener.local_addr().unwrap());
+    let socket_app = Router::new().route(
+        "/socket",
+        axum::routing::get({
+            let storage = state.storage.clone();
+            move |ws: axum::extract::ws::WebSocketUpgrade, uri: axum::http::Uri| {
+                let storage = storage.clone();
+                async move {
+                    mockpilot_protocol::websocket::WebSocketHandler::try_handle(ws, storage, &uri)
+                        .await
+                        .unwrap()
+                }
+            }
+        }),
+    );
+    let socket_task = tokio::spawn(async move { axum::serve(listener, socket_app).await.unwrap() });
+    let (mut socket, _) = timeout(
+        Duration::from_secs(10),
+        tokio_tungstenite::connect_async(socket_url),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let message = timeout(Duration::from_secs(10), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.to_text().unwrap(), "old-session");
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            "old-message".into(),
+        ))
+        .await
+        .unwrap();
+
+    // A deliberately blocked local upstream gives a deterministic in-flight
+    // recording request; no real public target or test sleep is involved.
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}", listener.local_addr().unwrap());
+    let upstream = Router::new().fallback({
+        let entered = entered.clone();
+        let release = release.clone();
+        move || {
+            let entered = entered.clone();
+            let release = release.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                "recorded"
+            }
+        }
+    });
+    let upstream_task = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    // Fixture-only injection bypasses public target validation; production
+    // SSRF validation remains unchanged.
+    state.recording_state.write().await.target_url = target;
+    let pending = tokio::spawn(mock_get(mock.clone(), "/proxy", Default::default()));
+    timeout(Duration::from_secs(10), entered.notified())
+        .await
+        .unwrap();
+    // Client disconnect must not release admission while recording writes
+    // are still pending in the admitted request.
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert!(
+        state.storage.isolation.gate.try_write().is_err(),
+        "cancelled caller released admitted proxy"
+    );
+
+    // Force a matched request to be admitted before reset by holding its
+    // router lookup. Polling acquires admission synchronously then spawns it.
+    let lookup = state.router.write().await;
+    let matched = mock_get(mock.clone(), "/api/hello", Default::default());
+    tokio::pin!(matched);
+    assert!(futures_util::poll!(matched.as_mut()).is_pending());
+
+    let reset = call(&app, "POST", "/reset?confirm=true", Value::Null);
+    tokio::pin!(reset);
+    assert!(futures_util::poll!(reset.as_mut()).is_pending());
+    // An admin mutation queued behind the reset belongs to the new generation.
+    let mut new_stub = fixture("createStub");
+    new_stub["request"]["url"]["value"] = json!("/new-generation");
+    let create = call(&app, "POST", "/stubs", new_stub);
+    tokio::pin!(create);
+    assert!(futures_util::poll!(create.as_mut()).is_pending());
+
+    drop(lookup);
+    assert_eq!(
+        timeout(Duration::from_secs(10), matched)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    // The HTTP match has finished, but the blocked upstream alone still
+    // prevents reset from completing even though its caller disconnected.
+    assert!(futures_util::poll!(reset.as_mut()).is_pending());
+    release.notify_one();
+    assert_eq!(
+        timeout(Duration::from_secs(10), reset).await.unwrap().0,
+        StatusCode::OK
+    );
+    assert_reset_storage(&state.storage, &before).await;
+    let socket_result = timeout(Duration::from_secs(2), socket.next())
+        .await
+        .expect("old socket must terminate");
+    assert!(matches!(
+        socket_result,
+        None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+    ));
+    assert_eq!(state.storage.journal.count().await.unwrap(), 0);
+    socket_task.abort();
+    let _ = socket_task.await;
+    let recording = serde_json::to_value(&*state.recording_state.read().await).unwrap();
+    assert_eq!(
+        recording,
+        serde_json::to_value(RecordingState::stopped()).unwrap()
+    );
+    assert!(
+        timeout(Duration::from_secs(2), to_bytes(sse.into_body(), 1024))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+
+    // The proxy recorded /proxy before reset; dedup and session-level
+    // redaction must be gone, independently of persisted stub deletion.
+    let interaction = RecordedInteraction {
+        request: RecordedRequest {
+            url: "/proxy".into(),
+            method: "GET".into(),
+            headers: [
+                ("x-session-secret".into(), "fixture".into()),
+                ("x-base-secret".into(), "base fixture".into()),
+            ]
+            .into(),
+            query_params: Default::default(),
+            body: None,
+        },
+        response: RecordedResponse {
+            status: 200,
+            headers: Default::default(),
+            body: None,
+        },
+        recorded_at: chrono::Utc::now(),
+    };
+    let generated = state
+        .recording_processor
+        .write()
+        .await
+        .process(&interaction)
+        .expect("dedup reset");
+    assert!(generated.request.headers.contains_key("x-session-secret"));
+    assert!(!generated.request.headers.contains_key("x-base-secret"));
+    assert_eq!(
+        timeout(Duration::from_secs(10), create).await.unwrap().0,
+        StatusCode::CREATED
+    );
+    assert_eq!(state.storage.stubs.count().await.unwrap(), 1);
+    assert_eq!(
+        mock_get(mock.clone(), "/api/hello", Default::default())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        mock_get(mock, "/new-generation", Default::default())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    // Even if a reset client disconnects after admission, commit and
+    // publication must finish together. Block publication on the router,
+    // cancel the admitted caller, then let the reset proceed.
+    let lookup = state.router.write().await;
+    let mut cancelled = Box::pin(call(&app, "POST", "/reset?confirm=true", Value::Null));
+    assert!(futures_util::poll!(cancelled.as_mut()).is_pending());
+    drop(cancelled);
+    assert!(state.storage.isolation.gate.try_read().is_err());
+    drop(lookup);
+    assert_eq!(
+        timeout(
+            Duration::from_secs(10),
+            call(&app, "GET", "/stubs", Value::Null)
+        )
+        .await
+        .unwrap()
+        .1["total"],
+        0
+    );
+    assert_reset_storage(&state.storage, &before).await;
+    upstream_task.abort();
+    let _ = upstream_task.await;
+    before
+}
+
+#[tokio::test]
+async fn plan09_memory_concurrent_recording_reset() {
+    let before = concurrent_reset(create_memory_storage()).await;
+    // Memory starts empty on a new instance, including scenario definitions.
+    let clean = create_memory_storage();
+    assert!(reset_snapshot(&clean)
+        .await
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v == &json!([])));
+    assert_eq!(before["scenarios"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn plan09_sqlite_concurrent_recording_reset_and_reopen() {
+    let db = ResetTestDatabase::new();
+    let before = concurrent_reset(create_sqlite_storage(db.0.to_str().unwrap()).unwrap()).await;
+    let reopened = create_sqlite_storage(db.0.to_str().unwrap()).unwrap();
+    assert_reset_storage(&reopened, &before).await;
+    // Rebuild the same way as startup, then verify old HTTP stubs cannot serve.
+    let (app, state) = application_with_storage(reopened);
+    state
+        .router
+        .write()
+        .await
+        .rebuild(&state.storage.stubs.get_all().await.unwrap());
+    assert_eq!(
+        mock_get(mock_state(&state), "/api/hello", Default::default())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "GET", "/recording/status", Value::Null).await.1,
+        serde_json::to_value(RecordingState::stopped()).unwrap()
+    );
+}
+
+async fn assert_failed_reset(app: &Router, state: &Arc<AdminState>, before: &Value) {
+    let recording = serde_json::to_value(&*state.recording_state.read().await).unwrap();
+    let session = state.storage.isolation.subscribe();
+    let (status, message) = call(app, "POST", "/reset?confirm=true", Value::Null).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(message, json!({"error":"internal storage error"}));
+    assert_eq!(&reset_snapshot(&state.storage).await, before);
+    assert_eq!(
+        serde_json::to_value(&*state.recording_state.read().await).unwrap(),
+        recording
+    );
+    assert!(!session.has_changed().unwrap());
+    // Actual matching, not just persisted contents: router is unchanged.
+    assert_eq!(
+        mock_get(mock_state(state), "/api/hello", Default::default())
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn plan09_sqlite_late_failure_rolls_back_and_retry_survives_reopen() {
+    let db = ResetTestDatabase::new();
+    let before;
+    {
+        let (app, state) =
+            application_with_storage(create_sqlite_storage(db.0.to_str().unwrap()).unwrap());
+        seed_reset_state(&app, &state).await;
+        assert_eq!(
+            mock_get(mock_state(&state), "/api/hello", Default::default())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        before = reset_snapshot(&state.storage).await;
+        let conn = rusqlite::Connection::open(&db.0).unwrap();
+        // Scenario update fails after every deletion; transaction must roll
+        // back contracts, HTTP stubs, journal and all protocol stubs.
+        conn.execute_batch(
+            "CREATE TRIGGER fail_reset BEFORE UPDATE ON scenarios
+            BEGIN SELECT RAISE(ABORT, 'injected late reset failure'); END;",
+        )
+        .unwrap();
+        assert_failed_reset(&app, &state, &before).await;
+        let rolled_back = create_sqlite_storage(db.0.to_str().unwrap()).unwrap();
+        assert_eq!(
+            reset_snapshot(&rolled_back).await,
+            reset_snapshot(&state.storage).await
+        );
+        drop(rolled_back);
+        conn.execute_batch("DROP TRIGGER fail_reset;").unwrap();
+        assert_eq!(
+            call(&app, "POST", "/reset?confirm=true", Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_reset_storage(&state.storage, &before).await;
+    }
+    assert_reset_storage(
+        &create_sqlite_storage(db.0.to_str().unwrap()).unwrap(),
+        &before,
+    )
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires owned disposable PostgreSQL and MOCKPILOT_TEST_POSTGRES_URL"]
+async fn plan09_postgres_concurrent_reset_late_failure_and_reopen() {
+    use mockpilot_storage::postgres::create_postgres_storage;
+    use sqlx::postgres::PgPoolOptions;
+
+    // All destructive checks use a new random schema (never public). The
+    // explicit opt-in URL must still point to an owned disposable service.
+    let url = std::env::var("MOCKPILOT_TEST_POSTGRES_URL").expect("disposable database URL");
+    let root = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    let schema = format!("plan09_{}", Uuid::new_v4().simple());
+    sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        .execute(&root)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let isolated = isolated.as_str();
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(isolated)
+        .await
+        .unwrap();
+    let actual: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(actual, schema);
+
+    let mut before = concurrent_reset(create_postgres_storage(isolated).await.unwrap()).await;
+    let reopened = create_postgres_storage(isolated).await.unwrap();
+    assert_reset_storage(&reopened, &before).await;
+    {
+        let (app, state) = application_with_storage(reopened);
+        state
+            .router
+            .write()
+            .await
+            .rebuild(&state.storage.stubs.get_all().await.unwrap());
+        assert_eq!(
+            mock_get(mock_state(&state), "/api/hello", Default::default())
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        seed_reset_state(&app, &state).await;
+        assert_eq!(
+            mock_get(mock_state(&state), "/api/hello", Default::default())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        before = reset_snapshot(&state.storage).await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION reject_reset() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'injected late reset failure'; END; $$;
+             CREATE TRIGGER fail_reset BEFORE UPDATE ON scenarios
+             FOR EACH ROW EXECUTE FUNCTION reject_reset();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_failed_reset(&app, &state, &before).await;
+        let rolled_back = create_postgres_storage(isolated).await.unwrap();
+        assert_eq!(
+            reset_snapshot(&rolled_back).await,
+            reset_snapshot(&state.storage).await
+        );
+        drop(rolled_back);
+        sqlx::raw_sql("DROP TRIGGER fail_reset ON scenarios; DROP FUNCTION reject_reset();")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            call(&app, "POST", "/reset?confirm=true", Value::Null)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_reset_storage(&state.storage, &before).await;
+    }
+    let reopened = create_postgres_storage(isolated).await.unwrap();
+    assert_reset_storage(&reopened, &before).await;
+    drop(reopened);
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&root)
+        .await
+        .unwrap();
+    root.close().await;
+}
+
+#[tokio::test]
+async fn plan09_incomplete_admin_upload_does_not_hold_reset_gate() {
+    let (app, state) = application();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/stubs")
+        .header("content-type", "application/json")
+        .body(Body::from_stream(futures_util::stream::pending::<
+            Result<axum::body::Bytes, std::convert::Infallible>,
+        >()))
+        .unwrap();
+    let mut upload = Box::pin(app.clone().oneshot(request));
+    assert!(futures_util::poll!(upload.as_mut()).is_pending());
+    assert!(state.storage.isolation.gate.try_write().is_ok());
+    assert_eq!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            call(&app, "POST", "/reset?confirm=true", Value::Null)
+        )
+        .await
+        .unwrap()
+        .0,
+        StatusCode::OK
+    );
+    drop(upload);
 }

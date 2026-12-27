@@ -51,77 +51,36 @@ pub async fn reset_all(
         tracing::warn!("Rejected POST /reset without ?confirm=true");
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "POST /reset deletes all stubs, contracts, and journal entries, and resets scenario state; \
+            "POST /reset deletes all stubs, contracts, and journal entries, resets scenario state, and stops recording; \
              pass ?confirm=true to confirm",
         ));
     }
-    // Use the existing contract-store interface, and surface failures before
-    // changing the mock router or its stubs. This reset is not a transaction.
-    let contracts = state
-        .storage
-        .contracts
-        .get_all()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    for contract in contracts {
-        state
-            .storage
-            .contracts
-            .delete(&contract.id)
-            .await
-            .map_err(|_| ApiError::internal())?;
-    }
+    // Admin middleware holds the shared exclusive gate for the entire
+    // operation. Acquire publication locks before starting the transaction:
+    // no await or fallible storage operation remains after commit.
+    let mut router = state.router.write().await;
+    let mut recording = state.recording_state.write().await;
+    let mut processor = state.recording_processor.write().await;
+    state.storage.reset_stores().await.map_err(|error| {
+        tracing::error!("Reset failed: {error}");
+        ApiError::internal()
+    })?;
 
-    state
-        .storage
-        .stubs
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    state
-        .storage
-        .journal
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    state
-        .storage
-        .scenarios
-        .reset_all()
-        .await
-        .map_err(|_| ApiError::internal())?;
-
-    // Clear the remaining protocol stub stores (MP-041). Scenario definitions
-    // are retained above, with their current state reset to Started.
-    state
-        .storage
-        .sse_stubs
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    state
-        .storage
-        .websocket_stubs
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    state
-        .storage
-        .graphql_stubs
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-    state
-        .storage
-        .grpc_stubs
-        .clear()
-        .await
-        .map_err(|_| ApiError::internal())?;
-
-    // Rebuild router (now empty)
-    let mut router: tokio::sync::RwLockWriteGuard<'_, mockpilot_core::matching::StubRouter> =
-        state.router.write().await;
     router.rebuild(&[]);
+    let was_active = recording.active;
+    *recording = mockpilot_core::recording::RecordingState::stopped();
+    processor.reset();
+    processor.clear_session_sensitive_headers();
+    state.storage.isolation.invalidate_sessions();
+    if was_active {
+        let _ = state.event_tx.send(
+            serde_json::json!({
+                "type": "recording_stopped",
+                "data": { "stubs_generated": 0 }
+            })
+            .to_string(),
+        );
+    }
 
     Ok(StatusCode::OK)
 }

@@ -36,7 +36,30 @@ impl HttpHandler {
         uri: Uri,
         headers: HeaderMap,
         body: axum::body::Bytes,
-    ) -> impl IntoResponse {
+    ) -> axum::response::Response {
+        // Admission precedes matching and is held through journal, scenario,
+        // hit-counter and recording writes. Keep admitted work alive on client
+        // cancellation so detached SQLite blocking operations cannot outlive
+        // the reset gate.
+        let guard = state.storage.isolation.gate.clone().read_owned().await;
+        tokio::spawn(async move {
+            let _guard = guard;
+            Self::handle_admitted(state, method, uri, headers, body).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("Mock request task failed: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        })
+    }
+
+    async fn handle_admitted(
+        state: Arc<AppState>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: axum::body::Bytes,
+    ) -> axum::response::Response {
         let start = Instant::now();
 
         // Check for SSE requests first

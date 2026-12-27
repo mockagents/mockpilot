@@ -28,6 +28,8 @@ impl WebSocketHandler {
         storage: Arc<Storage>,
         uri: &Uri,
     ) -> Option<Response> {
+        let _guard = storage.isolation.gate.read().await;
+        let mut session = storage.isolation.subscribe();
         let path = uri.path();
         let mut stubs = storage.websocket_stubs.find_by_url(path).await.ok()?;
         // Select by priority (lower = higher) rather than arbitrary insertion
@@ -45,7 +47,15 @@ impl WebSocketHandler {
         let path_owned = path.to_string();
 
         Some(
-            ws.on_upgrade(move |socket| handle_websocket(socket, stub, storage_clone, path_owned))
+            ws.on_upgrade(move |socket| async move {
+                let journal_session = session.clone();
+                // Cancel idle or delayed old-generation connections on reset.
+                tokio::select! {
+                    biased;
+                    _ = session.changed() => {},
+                    _ = handle_websocket(socket, stub, storage_clone, path_owned, journal_session) => {},
+                }
+            })
                 .into_response(),
         )
     }
@@ -57,6 +67,7 @@ async fn handle_websocket(
     stub: WebSocketStub,
     storage: Arc<Storage>,
     path: String,
+    session: tokio::sync::watch::Receiver<u64>,
 ) {
     let (mut sender, mut receiver) = socket.split();
 
@@ -90,7 +101,7 @@ async fn handle_websocket(
             MatchResult::exact(),
             0,
         );
-        let _ = storage.journal.add(&event).await;
+        record_session_event(&storage, &session, &event).await;
     }
 
     // Process incoming messages
@@ -155,7 +166,7 @@ async fn handle_websocket(
                     MatchResult::exact(),
                     0,
                 );
-                let _ = storage.journal.add(&event).await;
+                record_session_event(&storage, &session, &event).await;
 
                 break;
             }
@@ -179,8 +190,21 @@ async fn handle_websocket(
                 },
                 MatchResult::no_match("No matching WebSocket exchange"),
             );
-            let _ = storage.journal.add(&event).await;
+            record_session_event(&storage, &session, &event).await;
         }
+    }
+}
+
+/// The reset signal can race a message that has already begun sending.
+/// Check under the admission gate before writing any old-generation event.
+async fn record_session_event(
+    storage: &Storage,
+    session: &tokio::sync::watch::Receiver<u64>,
+    event: &ServeEvent,
+) {
+    let _guard = storage.isolation.gate.read().await;
+    if !session.has_changed().unwrap_or(true) {
+        let _ = storage.journal.add(event).await;
     }
 }
 
