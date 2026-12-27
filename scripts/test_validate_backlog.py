@@ -18,10 +18,28 @@ PG_IGNORED = (
     "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.0s\n"
 )
 
+PLAN09_PG_IGNORED = PG_IGNORED.replace(
+    "migrations_create_all_tables_and_reopen_without_losing_stubs",
+    "plan09_postgres_concurrent_reset_late_failure_and_reopen",
+)
+DATABASE_IGNORES = PG_IGNORED + PLAN09_PG_IGNORED
+
 
 class RustPolicyTests(unittest.TestCase):
-    def test_only_named_postgres_opt_in_is_allowed(self):
-        self.assertEqual(validate_backlog.validate_rust_results(PASSED + PG_IGNORED), [])
+    def test_only_named_postgres_opt_ins_are_allowed(self):
+        for output in (PG_IGNORED, PLAN09_PG_IGNORED, DATABASE_IGNORES):
+            with self.subTest(output=output):
+                self.assertEqual(validate_backlog.validate_rust_results(PASSED + output), [])
+
+    def test_similar_plan09_test_name_is_not_allowlisted(self):
+        output = PASSED + DATABASE_IGNORES + PLAN09_PG_IGNORED.replace(
+            "plan09_postgres_concurrent_reset_late_failure_and_reopen",
+            "plan09_postgres_concurrent_reset_late_failure_and_reopen_extra",
+        )
+        self.assertIn(
+            "Unexpected ignored Rust test: plan09_postgres_concurrent_reset_late_failure_and_reopen_extra",
+            validate_backlog.validate_rust_results(output),
+        )
 
     def test_running_all_tests_without_ignores_is_allowed(self):
         self.assertEqual(validate_backlog.validate_rust_results(PASSED), [])
@@ -37,7 +55,9 @@ class RustPolicyTests(unittest.TestCase):
         self.assertTrue(validate_backlog.validate_rust_results(output))
 
     def test_duplicate_allowlisted_names_fail(self):
-        self.assertTrue(validate_backlog.validate_rust_results(PASSED + PG_IGNORED * 2))
+        for ignored in (PG_IGNORED, PLAN09_PG_IGNORED):
+            with self.subTest(ignored=ignored):
+                self.assertTrue(validate_backlog.validate_rust_results(PASSED + DATABASE_IGNORES + ignored))
 
     def test_empty_or_filtered_run_cannot_pass(self):
         for output in ("", "Finished successfully\n", PASSED.replace("12 passed", "0 passed"),
@@ -46,13 +66,13 @@ class RustPolicyTests(unittest.TestCase):
                 self.assertTrue(validate_backlog.validate_rust_results(output))
 
     def test_windows_line_endings_are_accepted(self):
-        self.assertEqual(validate_backlog.validate_rust_results((PASSED + PG_IGNORED).replace("\n", "\r\n")), [])
+        self.assertEqual(validate_backlog.validate_rust_results((PASSED + DATABASE_IGNORES).replace("\n", "\r\n")), [])
 
 
 class RunnerPolicyTests(unittest.TestCase):
     def test_allowlisted_opt_in_runs_every_repeat_and_records_success(self):
         def fake_run(command, **kwargs):
-            kwargs["stdout"].write(PASSED + PG_IGNORED)
+            kwargs["stdout"].write(PASSED + DATABASE_IGNORES)
             return subprocess.CompletedProcess(command, 0)
 
         with tempfile.TemporaryDirectory() as directory:
@@ -68,7 +88,7 @@ class RunnerPolicyTests(unittest.TestCase):
             for result in report["results"]:
                 self.assertEqual(result["exit_code"], 0)
                 self.assertEqual(result["policy_errors"], [])
-                self.assertEqual(Path(result["log"]).read_text(), PASSED + PG_IGNORED)
+                self.assertEqual(Path(result["log"]).read_text(), PASSED + DATABASE_IGNORES)
 
     def test_successful_tool_with_unexpected_ignore_stops_repeats_and_saves_evidence(self):
         output = PASSED + PG_IGNORED.replace(
