@@ -300,8 +300,7 @@ async fn sqlite_write_failure_rolls_back_the_whole_import_and_preserves_router()
         let (app, state) = application_with_storage(storage);
         let (status, _) = call(&app, "POST", "/stubs", fixture("createStub")).await;
         assert_eq!(status, StatusCode::CREATED);
-        original =
-            serde_json::to_value(&state.storage.stubs.get_all().await.unwrap()[0]).unwrap();
+        original = serde_json::to_value(&state.storage.stubs.get_all().await.unwrap()[0]).unwrap();
 
         // Fail the second insert in the actual SQLite batch after the first
         // succeeds. The trigger is scoped to this exclusively owned test DB.
