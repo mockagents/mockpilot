@@ -19,15 +19,19 @@ curl -X POST http://localhost:8081/openapi/import \
   }'
 ```
 
-Or import from a file:
+Or import a file with `jq` installed. Save your specification as `openapi.yaml` (for example, the document below), then wrap its content in the API's `spec` string field:
 
 ```bash
-curl -X POST http://localhost:8081/openapi/import \
-  -H "Content-Type: application/json" \
-  -d "{\"spec\": $(cat openapi.json | jq -Rs .)}"
+jq -n --rawfile spec openapi.yaml '{spec: $spec}' | \
+  curl --fail --silent --show-error \
+    -H "Content-Type: application/json" \
+    --data-binary @- \
+    http://127.0.0.1:8081/openapi/import
 ```
 
-Response:
+Use `openapi.json` in the same command for a JSON specification. If you configured an admin API key, include its authentication header as described in [Security](security.md).
+
+A successful import returns HTTP `201` and the generated stubs. Abbreviated response:
 
 ```json
 {
@@ -43,14 +47,13 @@ Response:
 }
 ```
 
-## Import via CLI
+## Importing existing stub files
 
 ```bash
-mockpilot import openapi.yaml
-mockpilot import openapi.json
+mockpilot import stubs.json
 ```
 
-The CLI sends the spec to the admin API, which parses it and creates stubs.
+The `mockpilot import` command accepts MockPilot stub mappings, individually or as an array, in JSON or YAML. It sends them to `/stubs/batch`; it does not translate OpenAPI documents. Use `/openapi/import` above for a specification.
 
 ## Import via Web UI
 
@@ -201,6 +204,6 @@ Regex constraints use Rust regex semantics, not complete OpenAPI ECMA-262 semant
 
 Invalid or unsupported parameter definitions fail the entire HTTP import with status 400 before any generated stub is stored or indexed. This includes missing/cyclic parameter references, duplicate declarations within one level and invalid regexes. Malformed HTTP header names are also rejected.
 
-Strict HTTP/CLI imports reject the whole document when a supported operation has no response, the selected response reference or top-level JSON response schema reference cannot be resolved, or a path-item reference is encountered (path-item references are not supported). Local response and top-level schema reference chains are resolved with cycle detection. The public library's best-effort `StubGenerator::generate` remains available; callers requiring rejection should use `try_generate` or `import_from_string`.
+Strict HTTP and library imports reject the whole document when a supported operation has no response, the selected response reference or top-level JSON response schema reference cannot be resolved, or a path-item reference is encountered (path-item references are not supported). Local response and top-level schema reference chains are resolved with cycle detection. The public library's best-effort `StubGenerator::generate` remains available; callers requiring rejection should use `try_generate` or `import_from_string`.
 
 These checks cover the generated operation subset, not full OpenAPI validation: unselected responses, nested response schema constraints, unsupported HTTP methods, and path-parameter schemas are not fully validated. SQLite and PostgreSQL batch writes use transactions; router publication follows a successful batch. Crash/cancellation recovery and concurrent mutation ordering are separate qualification work.

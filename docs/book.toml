@@ -7,4 +7,4 @@ title = "MockPilot Documentation"
 
 [output.html]
 default-theme = "navy"
-git-repository-url = "https://github.com/mockpilot/mockpilot"
+git-repository-url = "https://github.com/mockagents/mockpilot"
