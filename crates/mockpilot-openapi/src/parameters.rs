@@ -111,6 +111,15 @@ pub(crate) fn patterns(
             if data.name.is_empty() {
                 return Err(error("parameter names cannot be empty"));
             }
+            // HTTP names must be tokens. Never generate an impossible matcher
+            // for a malformed field name (e.g. a name containing whitespace).
+            if location == "header"
+                && !name.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
+                })
+            {
+                return Err(error(format!("invalid HTTP header name: {}", data.name)));
+            }
             let key = (location, name);
             if !seen.insert(key.clone()) {
                 return Err(error(format!(
@@ -335,6 +344,24 @@ mod tests {
         // This documents Rust's Unicode behavior, not ECMA-262 conformance.
         assert!(pattern.matches(Some("١٢٣")).is_exact);
         assert!(!pattern.matches(Some("abc")).is_exact);
+    }
+
+    #[test]
+    fn rejects_invalid_header_names_without_restricting_query_names() {
+        for name in ["x tenant", "x:tenant", "x\r\nother", "x-é"] {
+            let input = spec(json!([{"name":name,"in":"header","schema":{"type":"string"}}]));
+            assert!(
+                crate::import_from_string(&input.to_string()).is_err(),
+                "{name:?}"
+            );
+        }
+        let input = spec(json!([
+            {"name":"X-Tenant_1","in":"header","schema":{"type":"string"}},
+            {"name":"filter[name]","in":"query","schema":{"type":"string"}}
+        ]));
+        let stubs = crate::import_from_string(&input.to_string()).unwrap();
+        assert!(stubs[0].request.headers.contains_key("x-tenant_1"));
+        assert!(stubs[0].request.query_params.contains_key("filter[name]"));
     }
 
     #[test]

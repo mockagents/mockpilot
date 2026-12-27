@@ -36,5 +36,6 @@ embed-ui = ["dep:rust-embed"]
 # (build.rs ensures ui/dist/ exists so the embed-ui feature always compiles)
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 mockpilot-protocol = { workspace = true }
 tokio-tungstenite = "0.28"

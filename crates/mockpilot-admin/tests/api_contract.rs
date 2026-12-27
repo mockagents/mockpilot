@@ -222,6 +222,135 @@ async fn invalid_openapi_parameter_after_valid_operation_does_not_partially_impo
         .is_empty());
 }
 
+async fn assert_rejected_import_keeps_existing_stub(
+    app: &Router,
+    state: &Arc<AdminState>,
+    original: &Value,
+    spec: &str,
+    expected: StatusCode,
+) {
+    let (status, error) = call(app, "POST", "/openapi/import", json!({"spec":spec})).await;
+    assert_eq!(status, expected, "{error}");
+    let persisted = state.storage.stubs.get_all().await.unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(&serde_json::to_value(&persisted[0]).unwrap(), original);
+    let mut request = mockpilot_core::matching::request_matcher::IncomingRequest {
+        method: mockpilot_core::matching::HttpMethod::Get,
+        url: "/api/hello".into(),
+        headers: Default::default(),
+        query_params: Default::default(),
+        cookies: Default::default(),
+        body: None,
+    };
+    let router = state.router.read().await;
+    assert_eq!(router.find_candidates(&request), vec![persisted[0].id]);
+    for path in ["/atomic-first", "/atomic-second/42"] {
+        request.url = path.into();
+        assert!(router.find_candidates(&request).is_empty(), "{path}");
+    }
+}
+
+fn atomic_import_spec(second: Value) -> Value {
+    json!({
+        "openapi":"3.0.3", "info":{"title":"atomic","version":"1"},
+        "paths":{
+            "/atomic-first":{"get":{"operationId":"write-first","responses":{"200":{"description":"ok"}}}},
+            "/atomic-second/{id}":second
+        }
+    })
+}
+
+#[tokio::test]
+async fn malformed_document_and_unresolved_response_preserve_memory_and_sqlite() {
+    let database = ResetTestDatabase::new();
+    for storage in [
+        create_memory_storage(),
+        create_sqlite_storage(database.0.to_str().unwrap()).unwrap(),
+    ] {
+        let (app, state) = application_with_storage(storage);
+        let (status, _) = call(&app, "POST", "/stubs", fixture("createStub")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        let original =
+            serde_json::to_value(&state.storage.stubs.get_all().await.unwrap()[0]).unwrap();
+        let invalid = atomic_import_spec(json!({
+            "get":{"responses":{"200":{"$ref":"#/components/responses/Missing"}}}
+        }));
+        let invalid = invalid.to_string();
+        for spec in ["openapi: [", invalid.as_str()] {
+            assert_rejected_import_keeps_existing_stub(
+                &app,
+                &state,
+                &original,
+                spec,
+                StatusCode::BAD_REQUEST,
+            )
+            .await;
+        }
+    }
+    let reopened = create_sqlite_storage(database.0.to_str().unwrap()).unwrap();
+    assert_eq!(reopened.stubs.count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn sqlite_write_failure_rolls_back_the_whole_import_and_preserves_router() {
+    let database = ResetTestDatabase::new();
+    let original;
+    {
+        let storage = create_sqlite_storage(database.0.to_str().unwrap()).unwrap();
+        let (app, state) = application_with_storage(storage);
+        let (status, _) = call(&app, "POST", "/stubs", fixture("createStub")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        original =
+            serde_json::to_value(&state.storage.stubs.get_all().await.unwrap()[0]).unwrap();
+
+        // Fail the second insert in the actual SQLite batch after the first
+        // succeeds. The trigger is scoped to this exclusively owned test DB.
+        {
+            let connection = rusqlite::Connection::open(&database.0).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TRIGGER reject_second_import BEFORE INSERT ON stubs
+                     WHEN NEW.name = 'write-second'
+                     BEGIN SELECT RAISE(ABORT, 'injected second write failure'); END;",
+                )
+                .unwrap();
+        }
+        let spec = atomic_import_spec(json!({
+            "get":{"operationId":"write-second","responses":{"200":{"description":"ok"}}}
+        }));
+        assert_rejected_import_keeps_existing_stub(
+            &app,
+            &state,
+            &original,
+            &spec.to_string(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        )
+        .await;
+
+        // Remove only our trigger, then prove the same import is retryable.
+        rusqlite::Connection::open(&database.0)
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_second_import;")
+            .unwrap();
+        let (status, response) = call(
+            &app,
+            "POST",
+            "/openapi/import",
+            json!({"spec":spec.to_string()}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{response}");
+        assert_eq!(response["stubs_created"], 2);
+        assert_eq!(state.storage.stubs.count().await.unwrap(), 3);
+    }
+    let reopened = create_sqlite_storage(database.0.to_str().unwrap()).unwrap();
+    let persisted = reopened.stubs.get_all().await.unwrap();
+    assert_eq!(persisted.len(), 3);
+    assert!(persisted
+        .iter()
+        .any(|stub| serde_json::to_value(stub).unwrap() == original));
+}
+
 #[tokio::test]
 async fn imported_parameters_govern_real_http_handler_requests() {
     use axum::{

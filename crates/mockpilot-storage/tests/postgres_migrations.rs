@@ -56,6 +56,28 @@ async fn migrations_create_all_tables_and_reopen_without_losing_stubs() {
         serde_json::to_value(restored.response.body).unwrap(),
         serde_json::to_value(stub.response.body).unwrap()
     );
+    // PostgreSQL cannot store NUL in a text column. Force a genuine later
+    // statement error after inserting a new row and replacing an existing row
+    // inside the same transaction. Both earlier writes must roll back.
+    let mut first = stub.clone();
+    first.id = uuid::Uuid::new_v4();
+    let mut replacement = stub.clone();
+    replacement.response.status = 202;
+    let mut invalid = stub.clone();
+    invalid.id = uuid::Uuid::new_v4();
+    invalid.name = Some("invalid\0postgres-text".into());
+    let first_id = first.id;
+    let invalid_id = invalid.id;
+    assert!(reopened
+        .stubs
+        .insert_batch(&[first, replacement, invalid])
+        .await
+        .is_err());
+    assert!(reopened.stubs.get(&first_id).await.unwrap().is_none());
+    assert!(reopened.stubs.get(&invalid_id).await.unwrap().is_none());
+    let unchanged = reopened.stubs.get(&id).await.unwrap().unwrap();
+    assert_eq!(unchanged.response.status, 201);
+
     // Remove only this test's generated row; never reset a supplied database.
     assert!(reopened.stubs.delete(&id).await.unwrap());
     pool.close().await;

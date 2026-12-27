@@ -1510,6 +1510,7 @@ dependencies = [
  "mockpilot-plugin",
  "mockpilot-protocol",
  "mockpilot-storage",
+ "rusqlite",
  "rust-embed",
  "serde",
  "serde_json",

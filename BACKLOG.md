@@ -10,6 +10,16 @@ PLAN-02 now rejects unexpected ignored Rust tests, missing/nonempty test evidenc
 
 Final continuation gates: Windows default workspace **387 passed, 0 failed, 0 ignored**; Linux all-feature workspace **386 passed, 0 failed, 1 explicitly allowed PostgreSQL opt-in ignore**, twice; formatting and all-feature Clippy with warnings denied passed. See the recovery checkpoint for exact evidence and publication state. Earlier image/UI/SDK qualification below remains the previous iteration's scoped evidence, not a new execution against the continuation.
 
+## PLAN-08 continuation: 2026-12-27
+
+Baseline: `main` at `deafa0a408395174803a0394534078102ebc5d5d` (PR #1, first parent recovered snapshot `4745fc207ab9a7a784bcc9c01f9fa4a13407baa3`). The prior scalar constraint implementation is retained. The strict importer now returns an error instead of silently omitting a supported operation with no response or an unresolved/cyclic selected response reference; unsupported path-item references and unresolved top-level JSON response schema references are rejected. Local response/schema reference chains and HTTP header token validation are covered. Best-effort library generation and existing literal/template routing remain distinct and unchanged in intent.
+
+New regression coverage: five generator/parameter unit tests, two admin API integration tests (memory and SQLite malformed document, SQLite second-write trigger rollback and retry/reopen), extension of the existing opt-in PostgreSQL migration test with multi-write rollback, and packaged/binary smoke checks for query/header routing, rejected-import unchanged IDs/routes and restart persistence.
+
+**Evidence from this continuation:** Python syntax compilation passed; qualification-runner tests passed 9/9 twice, smoke-lifecycle tests passed 5/5 twice. These are harness checks, not Rust or server execution. Cargo gate could not start (Cargo absent); rustfmt/Clippy, all Rust regressions, PostgreSQL and actual packaged/binary HTTP smoke are unverified until executed on a qualified runner. Direct Git clone failed certificate validation; source files were retrieved via GitHub and checked against the exact baseline blob IDs. Hosted Implementation CI is active but no push run was observed for the baseline. Prior recovered test receipts below are historical only.
+
+PLAN-08 remains partial pending execution of the new regressions. Full OpenAPI validation (including nested/unselected schema and response semantics) belongs to PLAN-18; cancellation/crash recovery and concurrent mutation ordering remain open in PLAN-15.
+
 ## Iteration 1: establish a usable developer preview
 
 Branch: `feat/backlog-iteration-20261226`. The implementation uses an isolated checkout to preserve the original working tree. Existing reviewed reset/error fixes are preserved in a separate commit. Generated caches and bytecode are excluded from new source commits.
@@ -27,7 +37,7 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | PLAN-05 | P0 | Packaged UI, auth and custom ports / frontend + backend | Partial: embedded origin and auth slice complete |
 | PLAN-06 | P0 | Docker and Testcontainers connectivity / build + DX | Partial: SQLite/PostgreSQL images qualified; wrappers pending |
 | PLAN-07 | P0 | Four-client API conformance / DX | Partial: four-SDK happy-path service contract complete |
-| PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count and supported scalar query/header constraints fixed |
+| PLAN-08 | P0 | OpenAPI callable-path and API-result fixes / backend + frontend | Partial: callable paths/count and supported scalar constraints; strict import/rollback regressions added, qualification pending |
 | PLAN-09 | P0 | Reset/session isolation / backend + QA | Partial: contract cleanup qualified; session isolation pending |
 | PLAN-10 | P0 | Streaming validation and resource bounds / backend | Partial: SSE empty/repeat safety fixed |
 | PLAN-11 | P0 | OSS onboarding and claim correction / maintainer + PM | Partial: onboarding/claims updated; OSS policy pending |
@@ -57,7 +67,7 @@ Completed slices cover canonical API fixtures and assigned IDs, supported config
 | PLAN-05 | Production asset/API/WebSocket origin paths; deep links; tab-scoped key entry; first-message WebSocket authentication and compatible header clients | Browser-driven sign-in/reconnect/reload interaction, accessibility and packaged-platform qualification; do not imply mock request events work until PLAN-13 |
 | PLAN-06 | Rebuilt image embeds UI and PostgreSQL support; SQLite/PostgreSQL smoke, health/non-root, eight-store persistence and reset probes pass; wrappers bind admin correctly | Intended host-port exposure; all four actual wrappers must start, become ready and create/call/delete a stub; wider platform qualification |
 | PLAN-07 | Java/Node/Python/Go payload translation and native round trips; authenticated custom-port service workflow passed in all four | Complete update, negative schema/error/auth, reset and envelope matrix; minimum toolchain versions; wrapper lifecycle and distribution qualification |
-| PLAN-08 | Parameterized paths route through templates; UI import count uses actual casing; required/optional scalar query/header constraints are enforced; invalid parameter imports preserve existing storage/router | Broader schema/serialization/regex fidelity remains PLAN-18; full specification validation and storage-failure atomicity are not established |
+| PLAN-08 | Parameterized paths route through templates; UI import count uses actual casing; required/optional scalar query/header constraints are enforced; invalid parameter imports preserve existing storage/router | New strict-import and batch rollback regressions require execution; full schema/serialization/regex fidelity remains PLAN-18; crash/cancellation and concurrent mutation ordering remain open |
 | PLAN-09 | Contract cleanup defect fixed and qualified by memory/SQLite route regressions, database reopening and both image reset probes; scenario definitions remain Started | Recording/session state handling; atomic isolation under concurrent writes; no resurrection after reset; recoverable partial failures |
 | PLAN-10 | Empty repeating SSE rejected; empty legacy stream safe; zero-delay repeats yield | Cancellation/slow-consumer tests and explicit limits for body, events, connections and journal across protocols |
 | PLAN-11 | Root quickstart, supported configuration and unsupported-capability guidance | Resolve license/package identity, add agreed contribution/security/support guidance and execute final package quickstart |

@@ -18,8 +18,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = json.loads((ROOT / "fixtures/admin-contract.json").read_text(encoding="utf-8"))
 
-def request(base, path, method="GET", payload=None, key=None):
-    headers = {"Content-Type": "application/json"}
+def request(base, path, method="GET", payload=None, key=None, extra_headers=None):
+    headers = {"Content-Type": "application/json", **(extra_headers or {})}
     if key:
         headers["X-API-Key"] = key
     data = json.dumps(payload).encode() if payload is not None else None
@@ -29,6 +29,69 @@ def request(base, path, method="GET", payload=None, key=None):
             return response.status, response.read(), response.headers
     except urllib.error.HTTPError as error:
         return error.code, error.read(), error.headers
+
+def exercise_openapi(admin, mock, key):
+    operation = {
+        "parameters": [
+            {"name": "mode", "in": "query", "required": True,
+             "schema": {"type": "string", "enum": ["new item"]}},
+            {"name": "enabled", "in": "query", "schema": {"type": "boolean"}},
+            {"name": "X-Tenant", "in": "header", "required": True,
+             "schema": {"type": "string", "enum": ["acme"]}},
+        ],
+        "responses": {"200": {"description": "ok"}},
+    }
+    spec = {"openapi": "3.0.3", "info": {"title": "smoke", "version": "1"}, "paths": {
+        "/imported/{id}": {"get": {"responses": {"200": {"description": "ok"}}}},
+        "/constrained/{id}": {"get": operation},
+    }}
+    status, raw, _ = request(admin, "/openapi/import", "POST", {"spec": json.dumps(spec)}, key)
+    assert status == 201 and json.loads(raw)["stubs_created"] == 2, (status, raw)
+    assert request(mock, "/imported/42")[0] == 200
+    assert request(mock, "/imported/42/extra")[0] == 404
+    for path, tenant, expected in [
+        ("/constrained/42?mode=new%20item", "acme", 200),
+        ("/constrained/alice?mode=new+item&enabled=false", "acme", 200),
+        ("/constrained/42?mode=new+item&enabled=invalid", "acme", 404),
+        ("/constrained/42", "acme", 404),
+        ("/constrained/42?mode=wrong", "acme", 404),
+        ("/constrained/42?mode=new+item", None, 404),
+        ("/constrained/42?mode=new+item", "other", 404),
+        ("/constrained/42/extra?mode=new+item", "acme", 404),
+    ]:
+        headers = {"x-TeNaNt": tenant} if tenant is not None else {}
+        status, raw, _ = request(mock, path, extra_headers=headers)
+        assert status == expected, (path, tenant, expected, status, raw)
+
+    def snapshot():
+        status, raw, _ = request(admin, "/stubs", key=key)
+        assert status == 200, (status, raw)
+        stubs = json.loads(raw)
+        return stubs["total"], {stub["id"] for stub in stubs["stubs"]}
+
+    before = snapshot()
+    valid = {"get": {"responses": {"200": {"description": "ok"}}}}
+    invalid_paths = [
+        {"get": {"responses": {"200": {"$ref": "#/components/responses/Missing"}}}},
+        {"get": {"parameters": [{"name": "mode", "in": "query",
+                                 "schema": {"type": "string", "pattern": "["}}],
+                 "responses": {"200": {"description": "ok"}}}},
+    ]
+    invalid_specs = ["openapi: ["]
+    for invalid in invalid_paths:
+        invalid_specs.append(json.dumps({**spec, "paths": {
+            "/atomic-first": valid, "/atomic-second/{id}": invalid,
+        }}))
+    for invalid in invalid_specs:
+        status, raw, _ = request(admin, "/openapi/import", "POST", {"spec": invalid}, key)
+        assert status == 400, (status, raw)
+        assert snapshot() == before, "Rejected OpenAPI import changed stored stub IDs"
+        assert request(mock, "/atomic-first")[0] == 404
+        assert request(mock, "/atomic-second/42")[0] == 404
+        assert request(mock, "/imported/42")[0] == 200
+        assert request(mock, "/constrained/42?mode=new+item",
+                       extra_headers={"X-Tenant": "acme"})[0] == 200
+
 
 def exercise(admin, mock, key):
     if key:
@@ -48,11 +111,7 @@ def exercise(admin, mock, key):
     status, raw, _ = request(admin, "/stubs/batch/delete", "POST", {"ids": [s["id"] for s in batch["stubs"]]}, key)
     assert status == 200 and json.loads(raw)["deleted"] == 2, (status, raw)
     assert request(mock, "/first")[0] == 404
-    spec = {"openapi":"3.0.0", "info":{"title":"smoke", "version":"1"}, "paths":{
-        "/imported/{id}": {"get":{"responses":{"200":{"description":"ok"}}}}}}
-    status, raw, _ = request(admin, "/openapi/import", "POST", {"spec":json.dumps(spec)}, key)
-    assert status == 201 and json.loads(raw)["stubs_created"] == 1, (status, raw)
-    assert request(mock, "/imported/42")[0] == 200
+    exercise_openapi(admin, mock, key)
     status, raw, _ = request(admin, "/sse/stubs", "POST", {"id":"00000000-0000-0000-0000-000000000000", "urlPattern":"/events", "events":[], "repeat":True}, key)
     assert status == 422, (status, raw)
     error = json.loads(raw)["error"]
@@ -281,6 +340,10 @@ def main():
                     with owned_server(binary, directory, mock_port, admin_port, args.api_key, log):
                         assert request(admin, f"/stubs/{created_id}", key=args.api_key)[0] == 200
                         assert request(mock, "/api/hello")[0] == 200
+                        assert request(mock, "/imported/42")[0] == 200
+                        assert request(mock, "/constrained/42?mode=new+item",
+                                       extra_headers={"X-Tenant": "acme"})[0] == 200
+                        assert request(mock, "/constrained/42?mode=new+item")[0] == 404
                         assert request(admin, f"/stubs/{imported_id}", key=args.api_key)[0] == 200
                         assert json.loads(request(mock, "/cli-roundtrip")[1]) == {"source":"cli"}
                         assert request(admin, "/reset?confirm=true", "POST", {}, args.api_key)[0] == 200
