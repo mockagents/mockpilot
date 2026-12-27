@@ -183,6 +183,124 @@ async fn openapi_envelope_and_result_casing_match_native_contract() {
     assert_eq!(state.storage.stubs.get_all().await.unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn invalid_openapi_parameter_after_valid_operation_does_not_partially_import() {
+    let (app, state) = application();
+    let (status, original) = call(&app, "POST", "/stubs", fixture("createStub")).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let input = json!({"openapi":"3.0.3", "info":{"title":"invalid import", "version":"1"},
+    "paths":{
+        "/first":{"get":{"responses":{"200":{"description":"ok"}}}},
+        "/second":{"get":{"parameters":[{"name":"limit", "in":"query", "schema":{"type":"string", "pattern":"["}}],
+            "responses":{"200":{"description":"ok"}}}}
+    }});
+    let (status, error) = call(
+        &app,
+        "POST",
+        "/openapi/import",
+        json!({"spec":input.to_string()}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error["text"].as_str().unwrap().contains("limit"));
+    let persisted = state.storage.stubs.get_all().await.unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(serde_json::to_value(&persisted[0]).unwrap(), original);
+    let request = mockpilot_core::matching::request_matcher::IncomingRequest {
+        method: mockpilot_core::matching::HttpMethod::Get,
+        url: "/first".into(),
+        headers: Default::default(),
+        query_params: Default::default(),
+        cookies: Default::default(),
+        body: None,
+    };
+    assert!(state
+        .router
+        .read()
+        .await
+        .find_candidates(&request)
+        .is_empty());
+}
+
+#[tokio::test]
+async fn imported_parameters_govern_real_http_handler_requests() {
+    use axum::{
+        extract::State,
+        http::{HeaderMap, Method},
+        response::IntoResponse,
+    };
+    use mockpilot_protocol::http::handler::{AppState, HttpHandler};
+    let (app, state) = application();
+    let input = json!({"openapi":"3.0.3", "info":{"title":"wire import", "version":"1"},
+        "paths":{"/users/{id}":{"get":{
+            "parameters":[
+                {"name":"name", "in":"query", "required":true, "schema":{"type":"string", "enum":["John Doe"]}},
+                {"name":"extra", "in":"query", "schema":{"type":"boolean"}},
+                {"name":"X-Tenant", "in":"header", "required":true, "schema":{"type":"string", "enum":["acme"]}}
+            ], "responses":{"200":{"description":"ok"}}}}}});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/openapi/import",
+            json!({"spec":input.to_string()})
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let mock_state = Arc::new(AppState {
+        storage: state.storage.clone(),
+        router: state.router.clone(),
+        template_engine: Arc::new(mockpilot_core::template::TemplateEngine::new()),
+        recording_state: state.recording_state.clone(),
+        recording_processor: state.recording_processor.clone(),
+        http_client: Default::default(),
+        journal_max_entries: 20,
+    });
+    for (uri, tenant, expected) in [
+        ("/users/42?name=John%20Doe", Some("acme"), StatusCode::OK),
+        (
+            "/users/42?name=John+Doe&extra=true",
+            Some("acme"),
+            StatusCode::OK,
+        ),
+        (
+            "/users/42?name=John%20Doe&extra=false",
+            Some("acme"),
+            StatusCode::OK,
+        ),
+        ("/users/42", Some("acme"), StatusCode::NOT_FOUND),
+        ("/users/42?name=Jane", Some("acme"), StatusCode::NOT_FOUND),
+        (
+            "/users/42?name=John%20Doe&extra=invalid",
+            Some("acme"),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/users/42?name=John%20Doe",
+            Some("other"),
+            StatusCode::NOT_FOUND,
+        ),
+        ("/users/42?name=John%20Doe", None, StatusCode::NOT_FOUND),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(tenant) = tenant {
+            headers.insert("X-Tenant", tenant.parse().unwrap());
+        }
+        let response = HttpHandler::handle_request(
+            State(mock_state.clone()),
+            Method::GET,
+            uri.parse().unwrap(),
+            headers,
+            Default::default(),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), expected, "{uri} tenant={tenant:?}");
+    }
+}
+
 async fn assert_confirmed_reset_clears_contracts_and_retains_initial_scenarios(
     app: &Router,
     state: &Arc<AdminState>,

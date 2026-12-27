@@ -14,8 +14,25 @@ use std::collections::HashMap;
 pub struct StubGenerator;
 
 impl StubGenerator {
+    /// Validate all request parameters before generating any importable stubs.
+    pub fn try_generate(api: &OpenAPI) -> Result<Vec<StubMapping>, crate::OpenApiError> {
+        for item in api.paths.paths.values() {
+            if let ReferenceOr::Item(item) = item {
+                for operation in [&item.get, &item.post, &item.put, &item.delete, &item.patch]
+                    .into_iter()
+                    .flatten()
+                {
+                    crate::parameters::patterns(api, &item.parameters, operation)?;
+                }
+            }
+        }
+        Ok(Self::generate(api))
+    }
+
     /// Generate stub mappings from an OpenAPI spec.
     /// For each path + method + response, creates a stub with realistic fake data.
+    /// Unrepresentable operations are omitted; imports should use `try_generate`
+    /// to report these errors before changing server state.
     pub fn generate(api: &OpenAPI) -> Vec<StubMapping> {
         let mut stubs = Vec::new();
 
@@ -35,7 +52,9 @@ impl StubGenerator {
 
             for (method, operation) in operations {
                 if let Some(op) = operation {
-                    if let Some(stub) = Self::generate_stub(api, path, method, op) {
+                    if let Some(stub) =
+                        Self::generate_stub(api, path, method, &path_item.parameters, op)
+                    {
                         stubs.push(stub);
                     }
                 }
@@ -49,8 +68,11 @@ impl StubGenerator {
         api: &OpenAPI,
         path: &str,
         method: &str,
+        path_parameters: &[ReferenceOr<Parameter>],
         operation: &Operation,
     ) -> Option<StubMapping> {
+        let (headers, query_params) =
+            crate::parameters::patterns(api, path_parameters, operation).ok()?;
         // Find the "success" response (200, 201, or first 2xx)
         let (status_code, response) = Self::find_success_response(operation)?;
 
@@ -94,8 +116,8 @@ impl StubGenerator {
             } else {
                 UrlPattern::UrlPath(path.to_string())
             },
-            headers: HashMap::new(),
-            query_params: HashMap::new(),
+            headers,
+            query_params,
             cookies: HashMap::new(),
             body_patterns: vec![],
             path_params: HashMap::new(),
