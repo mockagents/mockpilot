@@ -14,32 +14,33 @@ use std::collections::HashMap;
 pub struct StubGenerator;
 
 impl StubGenerator {
-    /// Validate all request parameters before generating any importable stubs.
+    /// Generate all supported operations, or reject the entire import.
     pub fn try_generate(api: &OpenAPI) -> Result<Vec<StubMapping>, crate::OpenApiError> {
-        for item in api.paths.paths.values() {
-            if let ReferenceOr::Item(item) = item {
-                for operation in [&item.get, &item.post, &item.put, &item.delete, &item.patch]
-                    .into_iter()
-                    .flatten()
-                {
-                    crate::parameters::patterns(api, &item.parameters, operation)?;
-                }
-            }
-        }
-        Ok(Self::generate(api))
+        Self::generate_internal(api, true)
     }
 
-    /// Generate stub mappings from an OpenAPI spec.
-    /// For each path + method + response, creates a stub with realistic fake data.
-    /// Unrepresentable operations are omitted; imports should use `try_generate`
-    /// to report these errors before changing server state.
+    /// Best-effort generation for existing library callers. Unlike HTTP/CLI
+    /// imports, this may omit operations that cannot be represented.
     pub fn generate(api: &OpenAPI) -> Vec<StubMapping> {
-        let mut stubs = Vec::new();
+        Self::generate_internal(api, false).unwrap_or_default()
+    }
 
+    fn generate_internal(
+        api: &OpenAPI,
+        strict: bool,
+    ) -> Result<Vec<StubMapping>, crate::OpenApiError> {
+        let mut stubs = Vec::new();
         for (path, path_item) in &api.paths.paths {
             let path_item = match path_item {
                 ReferenceOr::Item(item) => item,
-                ReferenceOr::Reference { .. } => continue,
+                ReferenceOr::Reference { reference } => {
+                    if strict {
+                        return Err(crate::OpenApiError::GenerationError(format!(
+                            "{path}: path item reference is unsupported: {reference}"
+                        )));
+                    }
+                    continue;
+                }
             };
 
             let operations = [
@@ -52,16 +53,16 @@ impl StubGenerator {
 
             for (method, operation) in operations {
                 if let Some(op) = operation {
-                    if let Some(stub) =
-                        Self::generate_stub(api, path, method, &path_item.parameters, op)
+                    match Self::generate_stub(api, path, method, &path_item.parameters, op, strict)
                     {
-                        stubs.push(stub);
+                        Ok(stub) => stubs.push(stub),
+                        Err(error) if strict => return Err(error),
+                        Err(_) => {}
                     }
                 }
             }
         }
-
-        stubs
+        Ok(stubs)
     }
 
     fn generate_stub(
@@ -70,25 +71,36 @@ impl StubGenerator {
         method: &str,
         path_parameters: &[ReferenceOr<Parameter>],
         operation: &Operation,
-    ) -> Option<StubMapping> {
-        let (headers, query_params) =
-            crate::parameters::patterns(api, path_parameters, operation).ok()?;
-        // Find the "success" response (200, 201, or first 2xx)
-        let (status_code, response) = Self::find_success_response(operation)?;
+        strict: bool,
+    ) -> Result<StubMapping, crate::OpenApiError> {
+        let (headers, query_params) = crate::parameters::patterns(api, path_parameters, operation)?;
+        let invalid = |reason: &str| {
+            crate::OpenApiError::GenerationError(format!("{method} {path}: {reason}"))
+        };
 
-        let response = match response {
-            ReferenceOr::Item(r) => r,
-            ReferenceOr::Reference { reference } => {
-                // Try to resolve the reference
-                let ref_name = reference.strip_prefix("#/components/responses/")?;
-                let components = api.components.as_ref()?;
-                let resolved = components.responses.get(ref_name)?;
-                match resolved {
-                    ReferenceOr::Item(r) => r,
-                    _ => return None,
+        let (status_code, response) = Self::find_success_response(operation)
+            .ok_or_else(|| invalid("operation has no response"))?;
+        if strict && !(100..=599).contains(&status_code) {
+            return Err(invalid("response status is outside the HTTP status range"));
+        }
+        let response = Self::resolve_response(api, response)
+            .ok_or_else(|| invalid("selected response reference is unresolved or cyclic"))?;
+
+        // A missing top-level JSON schema reference previously produced a
+        // successful, bodyless stub. Reject it on the strict import path.
+        if strict {
+            if let Some(ReferenceOr::Reference { reference }) = response
+                .content
+                .get("application/json")
+                .and_then(|media| media.schema.as_ref())
+            {
+                if Self::resolve_schema(api, reference).is_none() {
+                    return Err(invalid(
+                        "selected JSON response schema reference is unresolved",
+                    ));
                 }
             }
-        };
+        }
 
         // Generate response body from schema
         let body = Self::generate_response_body(api, response);
@@ -136,7 +148,30 @@ impl StubGenerator {
 
         let mut stub = StubMapping::new(request, response_def);
         stub.name = Some(name);
-        Some(stub)
+        Ok(stub)
+    }
+
+    fn resolve_response<'a>(
+        api: &'a OpenAPI,
+        mut response: &'a ReferenceOr<Response>,
+    ) -> Option<&'a Response> {
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            match response {
+                ReferenceOr::Item(value) => return Some(value),
+                ReferenceOr::Reference { reference } => {
+                    if !visited.insert(reference) {
+                        return None;
+                    }
+                    let name = reference.strip_prefix("#/components/responses/")?;
+                    if name.is_empty() || name.contains('/') {
+                        return None;
+                    }
+                    let name = name.replace("~1", "/").replace("~0", "~");
+                    response = api.components.as_ref()?.responses.get(&name)?;
+                }
+            }
+        }
     }
 
     fn find_success_response(operation: &Operation) -> Option<(u16, &ReferenceOr<Response>)> {
@@ -185,12 +220,21 @@ impl StubGenerator {
     }
 
     fn resolve_schema<'a>(api: &'a OpenAPI, reference: &str) -> Option<&'a Schema> {
-        let ref_name = reference.strip_prefix("#/components/schemas/")?;
-        let components = api.components.as_ref()?;
-        let schema_ref = components.schemas.get(ref_name)?;
-        match schema_ref {
-            ReferenceOr::Item(s) => Some(s),
-            _ => None,
+        let mut reference = reference;
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            if !visited.insert(reference.to_string()) {
+                return None;
+            }
+            let name = reference.strip_prefix("#/components/schemas/")?;
+            if name.is_empty() || name.contains('/') {
+                return None;
+            }
+            let name = name.replace("~1", "/").replace("~0", "~");
+            match api.components.as_ref()?.schemas.get(&name)? {
+                ReferenceOr::Item(value) => return Some(value),
+                ReferenceOr::Reference { reference: next } => reference = next,
+            }
         }
     }
 
@@ -354,6 +398,97 @@ fn generate_string_for_name(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::OpenApiParser;
+
+    #[test]
+    fn strict_import_rejects_unrepresentable_operations_instead_of_returning_partial_stubs() {
+        for invalid in [
+            json!({"get":{"responses":{}}}),
+            json!({"get":{"responses":{"200":{"$ref":"#/components/responses/Missing"}}}}),
+            json!({"$ref":"#/paths/Missing"}),
+            json!({"get":{"responses":{"200":{"description":"ok","content":{
+                "application/json":{"schema":{"$ref":"#/components/schemas/Missing"}}
+            }}}}}),
+        ] {
+            let spec = json!({
+                "openapi":"3.0.3", "info":{"title":"atomic","version":"1"},
+                "paths":{
+                    "/first":{"get":{"responses":{"200":{"description":"ok"}}}},
+                    "/second":invalid
+                }
+            });
+            let error = crate::import_from_string(&spec.to_string()).unwrap_err();
+            assert!(error.to_string().contains("/second"), "{error}");
+        }
+    }
+
+    #[test]
+    fn strict_import_resolves_local_response_and_schema_reference_chains() {
+        let spec = json!({
+            "openapi":"3.0.3", "info":{"title":"references","version":"1"},
+            "paths":{"/items/{id}":{"get":{"responses":{"200":{
+                "$ref":"#/components/responses/Alias"
+            }}}}},
+            "components":{
+                "responses":{
+                    "Alias":{"$ref":"#/components/responses/Result~1V1"},
+                    "Result/V1":{"description":"ok", "content":{"application/json":{
+                        "schema":{"$ref":"#/components/schemas/Alias"}
+                    }}}
+                },
+                "schemas":{
+                    "Alias":{"$ref":"#/components/schemas/Marker"},
+                    "Marker":{"type":"string","enum":["imported"]}
+                }
+            }
+        });
+        let stubs = crate::import_from_string(&spec.to_string()).unwrap();
+        assert_eq!(stubs.len(), 1);
+        assert!(matches!(
+            &stubs[0].request.url,
+            UrlPattern::UrlPathTemplate(path) if path == "/items/{id}"
+        ));
+        assert!(matches!(
+            &stubs[0].response.body,
+            Some(ResponseBody::Json(value)) if value == &json!("imported")
+        ));
+    }
+
+    #[test]
+    fn strict_import_rejects_selected_reference_cycles() {
+        let mut spec = json!({
+            "openapi":"3.0.3", "info":{"title":"cycles","version":"1"},
+            "paths":{"/items":{"get":{"responses":{"200":{
+                "$ref":"#/components/responses/Loop"
+            }}}}},
+            "components":{
+                "responses":{"Loop":{"$ref":"#/components/responses/Loop"}},
+                "schemas":{"Loop":{"$ref":"#/components/schemas/Loop"}}
+            }
+        });
+        assert!(crate::import_from_string(&spec.to_string()).is_err());
+        spec["paths"]["/items"]["get"]["responses"]["200"] = json!({
+            "description":"ok","content":{"application/json":{
+                "schema":{"$ref":"#/components/schemas/Loop"}
+            }}
+        });
+        assert!(crate::import_from_string(&spec.to_string()).is_err());
+    }
+
+    #[test]
+    fn best_effort_library_generation_retains_valid_operations() {
+        let spec = json!({
+            "openapi":"3.0.3", "info":{"title":"legacy","version":"1"},
+            "paths":{
+                "/first":{"get":{"responses":{"200":{"description":"ok"}}}},
+                "/second":{"get":{"responses":{"200":{"$ref":"#/components/responses/Missing"}}}}
+            }
+        });
+        let api = OpenApiParser::parse(&spec.to_string()).unwrap();
+        let stubs = StubGenerator::generate(&api);
+        assert_eq!(stubs.len(), 1);
+        assert_eq!(stubs[0].name.as_deref(), Some("GET /first"));
+        assert!(StubGenerator::try_generate(&api).is_err());
+    }
 
     #[test]
     fn generate_stubs_from_spec() {

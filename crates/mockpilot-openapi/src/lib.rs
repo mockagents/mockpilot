@@ -14,6 +14,8 @@ pub enum OpenApiError {
     ParseError(String),
     #[error("Unsupported or invalid OpenAPI parameter: {0}")]
     ParameterError(String),
+    #[error("Cannot generate OpenAPI stub: {0}")]
+    GenerationError(String),
     #[error("IO error: {0}")]
     IoError(#[from] std::io::Error),
     #[error("YAML error: {0}")]
