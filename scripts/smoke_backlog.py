@@ -125,7 +125,19 @@ def exercise(admin, mock, key):
     for source in sources:
         status, body, headers = request(admin, source)
         assert status == 200 and "javascript" in headers.get("Content-Type", ""), source
-    assert request(admin, "/__admin/ui/stubs")[0] == 200
+    for page in ("stubs", "journal", "callbacks", "errors", "reports", "settings", "import"):
+        assert request(admin, f"/__admin/ui/{page}")[0] == 200
+    status, raw, _ = request(admin, "/journal/summary?limit=5", key=key)
+    assert status == 200, (status, raw)
+    events = json.loads(raw)["events"]
+    assert events and all(not event["request"]["headers"] for event in events)
+    assert all("body" not in (event["response"] or {}) for event in events)
+    miss = next(event for event in events if not event["wasMatched"])
+    assert miss["response"]["status"] == 404 and miss["durationMs"] is not None
+    path = "/journal/" + miss["id"]
+    assert request(admin, path, key=key)[0] == 200
+    status, raw, _ = request(admin, path + "/near-misses", key=key)
+    assert status == 200 and json.loads(raw)["closestStubs"]
     return created["id"]
 
 def run_logged_command(command, directory, env, key, log_path, label, timeout=45):

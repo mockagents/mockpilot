@@ -23,5 +23,8 @@ export default defineConfig(({ command, isPreview }) => ({
   build: {
     outDir: 'dist',
     sourcemap: true,
+    rollupOptions: {
+      output: { manualChunks: { charts: ['chart.js'] } },
+    },
   },
 }))

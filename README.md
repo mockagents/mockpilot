@@ -17,6 +17,8 @@ cargo run --locked --bin mockpilot -- start
 
 Mock traffic uses port 8080. The admin API and UI use port 8081; open `http://127.0.0.1:8081/__admin/ui/`. The admin listener is loopback-only by default. With an API key configured, enter it in the UI connection form; the key is kept for that browser tab and is not placed in URLs.
 
+The [monitoring guide](docs/src/monitoring.md) covers the dashboard, stub registries, request and callback inspection, near-miss diagnostics and CSV and JSON reports. The dashboard uses the latest 10,000 retained journal entries. Dedicated SSE, gRPC and GraphQL responses bypass this journal.
+
 Create a mock using the native API format:
 
 ```sh

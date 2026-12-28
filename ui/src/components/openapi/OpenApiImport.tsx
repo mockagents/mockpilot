@@ -1,3 +1,5 @@
+import { useMonitor } from '../../monitor/Monitor'
+import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { Upload, FileJson, Check } from 'lucide-react'
 import * as api from '../../api/client'
@@ -5,6 +7,7 @@ import type { StubMapping } from '../../api/types'
 import { toast } from 'sonner'
 
 export default function OpenApiImport() {
+  const { refresh } = useMonitor()
   const [spec, setSpec] = useState('')
   const [importing, setImporting] = useState(false)
   const [result, setResult] = useState<{ stubsCreated: number; stubs: StubMapping[] } | null>(null)
@@ -18,6 +21,7 @@ export default function OpenApiImport() {
     try {
       const res = await api.importOpenApi(spec)
       setResult(res)
+      void refresh()
       toast.success(`Imported ${res.stubsCreated} stubs from OpenAPI spec`)
     } catch (e) {
       toast.error((e as Error).message)
@@ -52,35 +56,35 @@ export default function OpenApiImport() {
   }
 
   return (
-    <div className="p-6 max-w-4xl">
-      <h1 className="text-2xl font-bold mb-2">Import OpenAPI Spec</h1>
+    <div className="max-w-4xl">
+      <h1 className="mb-2">Import OpenAPI Spec</h1>
       <p className="text-sm text-gray-500 mb-6">
-        Import an OpenAPI 3.0/3.1 specification to auto-generate mock stubs with realistic fake data.
+        Create HTTP stubs from an OpenAPI 3.0 document.
       </p>
 
       {/* Drop zone */}
       <div
         onDragOver={(e) => e.preventDefault()}
         onDrop={handleFileDrop}
-        className="border-2 border-dashed rounded-lg p-8 text-center mb-4 hover:border-blue-400 transition-colors"
+        className="panel border-dashed p-8 text-center mb-5 hover:border-indigo-400 transition-colors"
       >
         <Upload className="w-8 h-8 text-gray-400 mx-auto mb-3" />
-        <p className="text-sm text-gray-600 mb-2">Drag & drop your OpenAPI spec file here</p>
+        <p className="text-sm text-gray-600 mb-2">Drop your OpenAPI file here</p>
         <p className="text-xs text-gray-400 mb-3">Supports JSON and YAML formats</p>
-        <label className="inline-flex items-center gap-2 px-4 py-2 bg-gray-100 rounded-lg text-sm cursor-pointer hover:bg-gray-200">
+        <label className="btn focus-within:ring-2">
           <FileJson className="w-4 h-4" /> Browse files
-          <input type="file" accept=".json,.yaml,.yml" onChange={handleFileSelect} className="hidden" />
+          <input type="file" accept=".json,.yaml,.yml" onChange={handleFileSelect} className="sr-only" />
         </label>
       </div>
 
       {/* Spec editor */}
       <div className="mb-4">
-        <label className="block text-sm font-medium text-gray-700 mb-1">Or paste spec content:</label>
+        <label htmlFor="spec" className="block text-sm font-medium text-gray-700 mb-2">Or paste a specification</label>
         <textarea
-          value={spec}
+          id="spec" value={spec}
           onChange={(e) => { setSpec(e.target.value); setResult(null) }}
           placeholder='{"openapi": "3.0.0", "info": {...}, "paths": {...}}'
-          className="w-full h-64 font-mono text-sm p-3 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+          className="w-full h-64 font-mono text-sm p-3 border rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
           spellCheck={false}
         />
       </div>
@@ -88,9 +92,9 @@ export default function OpenApiImport() {
       <button
         onClick={handleImport}
         disabled={importing || !spec.trim()}
-        className="flex items-center gap-2 px-6 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 text-sm font-medium"
+        className="btn primary"
       >
-        {importing ? 'Importing...' : 'Import & Generate Stubs'}
+        {importing ? 'Importing...' : 'Import stubs'}
       </button>
 
       {/* Results */}
@@ -104,7 +108,7 @@ export default function OpenApiImport() {
           </div>
           <div className="space-y-2">
             {result.stubs.map((stub) => (
-              <div key={stub.id} className="flex items-center gap-3 text-sm">
+              <Link key={stub.id} to={`/stubs?stub=${stub.id}`} className="flex items-center gap-3 text-sm break-all hover:underline">
                 <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-green-100">
                   {stub.request.method || 'ANY'}
                 </span>
@@ -113,7 +117,7 @@ export default function OpenApiImport() {
                 </span>
                 <span className="text-gray-500">-</span>
                 <span className="text-gray-600">{stub.name || 'Unnamed'}</span>
-              </div>
+              </Link>
             ))}
           </div>
         </div>

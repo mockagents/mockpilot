@@ -93,13 +93,13 @@ test('all packaged UI deep links render their page beneath the mount prefix', as
         return renderToString(createElement(MemoryRouter, {basename:'/__admin/ui', initialEntries:[path]}, createElement(App)));
       }`, resolveDir: process.cwd() },
     bundle:true, format:'cjs', platform:'node', write:false,
-    define: {'import.meta.env.DEV':'false', 'process.env.NODE_ENV':'"production"'},
+    define: {'import.meta.env.DEV':'false', 'import.meta.env.BASE_URL':'"/__admin/ui/"', 'process.env.NODE_ENV':'"production"'},
   })
   const {createRequire} = await import('node:module')
   const require = createRequire(import.meta.url)
   const module = {exports:{}}
   new Function('require','module','exports',result.outputFiles[0].text)(require,module,module.exports)
-  for (const [path,title] of [['','Dashboard'],['/','Dashboard'],['/stubs','New Stub'],['/journal','Request Journal'],['/import','Import OpenAPI Spec'],['/settings','Server Information']]) {
+  for (const [path,title] of [['','Dashboard'],['/','Dashboard'],['/stubs','New Stub'],['/journal','Request Journal'],['/callbacks','Incoming requests'],['/errors','Unmatched requests'],['/reports','Download CSV'],['/import','Import OpenAPI Spec'],['/settings','Server Information']]) {
     assert.ok(module.exports.render(`/__admin/ui${path}`).includes(title), path)
   }
 })

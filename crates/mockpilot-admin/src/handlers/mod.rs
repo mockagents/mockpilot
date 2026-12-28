@@ -2,6 +2,7 @@ pub mod contracts;
 pub mod graphql_stubs;
 pub mod grpc_stubs;
 pub mod journal;
+pub mod journal_summary;
 pub mod openapi;
 pub mod plugins;
 pub mod recording;

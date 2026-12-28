@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import { AUTH_REQUIRED, getApiKey, setApiKey } from '../../api/connection'
 import { listStubs } from '../../api/client'
 
+import { ChevronDown, Server } from 'lucide-react'
+import { useMonitor } from '../../monitor/Monitor'
+import { Dialog } from '../common'
+
 export default function AdminConnection() {
   const [open, setOpen] = useState(false)
   const [key, setKey] = useState('')
@@ -30,17 +34,25 @@ export default function AdminConnection() {
     } finally { setBusy(false) }
   }
 
-  return (
-    <div className="p-3 border-t border-gray-700 text-sm">
-      <button onClick={() => setOpen(!open)} className="underline">Admin connection</button>
-      {open && <form onSubmit={connect} className="mt-3 space-y-2">
+  const { status, version, updated, error: offline } = useMonitor()
+  const host = new URL(window.location.origin).host
+  return <>
+    <button className="server-picker" title="Admin connection" onClick={() => setOpen(true)}>
+      <Server size={17} /> <span>{host}</span> <ChevronDown size={14} />
+    </button>
+    {open && <Dialog title="Admin connection" onClose={() => { setOpen(false); setKey('') }}>
+      <form onSubmit={connect} className="space-y-4">
+        <div className="details-box">
+          <strong>{host}</strong>{version && <span> · MockPilot v{version}</span>}
+          <p className="muted mt-1">Admin API {offline ? 'unavailable' : updated ? 'connected' : 'connecting'} · Event stream {status}</p>
+        </div>
         <label htmlFor="admin-key" className="block">Admin API key</label>
-        <input id="admin-key" type="password" value={key} onChange={e => setKey(e.target.value)} autoComplete="off" className="w-full rounded p-2 text-gray-900" />
-        <p className="text-xs text-gray-400">Stored for this browser tab. Leave empty if authentication is disabled.</p>
-        {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
-        <button type="submit" disabled={busy} className="rounded bg-blue-600 p-2 disabled:opacity-50">{busy ? 'Connecting…' : 'Connect'}</button>
+        <input id="admin-key" type="password" value={key} onChange={e => setKey(e.target.value)} autoComplete="off" className="field w-full !mt-2" />
+        <p className="muted">Stored for this browser tab. Leave empty if authentication is disabled.</p>
+        {error && <p role="alert" className="text-red-700">{error}</p>}
+        <button type="submit" disabled={busy} className="btn primary">{busy ? 'Connecting…' : 'Connect'}</button>
         <button type="button" className="ml-2 underline" onClick={() => { setApiKey(''); setKey(''); window.location.reload() }}>Forget key</button>
-      </form>}
-    </div>
-  )
+      </form>
+    </Dialog>}
+  </>
 }

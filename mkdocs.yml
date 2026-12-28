@@ -52,6 +52,7 @@ nav:
       - Quickstart: quickstart.md
       - Installation: installation.md
       - Configuration: configuration.md
+      - Monitoring and reports: monitoring.md
       - Security: security.md
   - Building mocks:
       - Stub matching: stub-matching.md

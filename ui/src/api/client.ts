@@ -1,4 +1,4 @@
-import type { StubMapping, ServeEvent, Scenario, VersionInfo, RecordingState } from './types'
+import type { StubMatchDetail, StubMapping, ServeEvent, Scenario, VersionInfo, RecordingState } from './types'
 import { apiPath, getApiKey, requireAuthentication } from './connection'
 
 async function fetchJson<T>(path: string, options?: RequestInit): Promise<T> {
@@ -56,8 +56,16 @@ export async function getJournal(limit = 50, offset = 0): Promise<{ events: Serv
   return fetchJson(`/journal?limit=${limit}&offset=${offset}`)
 }
 
+export async function getSummary(limit: number, offset = 0): Promise<{ events: ServeEvent[]; total: number }> {
+  return fetchJson(`/journal/summary?limit=${limit}&offset=${offset}`)
+}
+
+export async function getNearMisses(id: string): Promise<{ closestStubs: StubMatchDetail[] }> {
+  return fetchJson(`/journal/${encodeURIComponent(id)}/near-misses`)
+}
+
 export async function getJournalEvent(id: string): Promise<ServeEvent> {
-  return fetchJson(`/journal/${id}`)
+  return fetchJson(`/journal/${encodeURIComponent(id)}`)
 }
 
 export async function clearJournal(): Promise<void> {
@@ -119,4 +127,21 @@ export async function getHealth(): Promise<{ status: string }> {
 export async function resetAll(): Promise<void> {
   // /reset requires explicit confirmation (MP-009).
   return fetchJson('/reset?confirm=true', { method: 'POST' })
+}
+
+// The protocol-specific registries are read-only in the admin console.
+export const protocols = { websocket: 'WebSocket', sse: 'SSE', graphql: 'GraphQL', grpc: 'gRPC' }
+export type Protocol = keyof typeof protocols
+export interface ProtocolStub {
+  id: string
+  name?: string
+  urlPattern?: string
+  service?: string
+  method?: string
+  operationType?: string
+  operationName?: { value?: unknown }
+}
+
+export function listProtocolStubs(protocol: Protocol): Promise<{ stubs: ProtocolStub[]; total: number }> {
+  return fetchJson(`/${protocol}/stubs`)
 }
