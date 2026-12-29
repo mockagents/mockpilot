@@ -58,3 +58,18 @@ During iteration, three pre-existing SSE tests initially failed because closing 
 - Observe PR CI including Windows/macOS and the dedicated PostgreSQL service job.
 - Rebuild SQLite/PostgreSQL packaged images and rerun owned smoke, persistence/replacement and reset qualification; include a real process-kill/restart probe around transaction commit.
 - Exercise latency/resource limits under sustained long delays, lock contention and multiple connections. Explicitly keep multi-instance router/session coordination and ambiguous commit recovery open under PLAN-15. Do not publish a release based on this source-only qualification.
+
+
+## Later hosted evidence and follow-up
+
+The local qualifications above remain historical. PR #4 merged at
+`4159964761b3d2bf581f83226e9af9eb7bb21abb`. Its push
+[Implementation CI run 52176188768](https://github.com/mockagents/mockpilot/actions/runs/52176188768)
+and the later main SHA `3ca159b9a20e8529285f294b72e5b29cb205b95a` push
+[run 52193120061](https://github.com/mockagents/mockpilot/actions/runs/52193120061)
+both completed successfully. All seven jobs succeeded: the three Rust OS
+matrix jobs, dedicated PostgreSQL, packaged, UI and clients. The packaged
+step covered immediate reset of SQLite (the image's default backend), not
+a forced restart or the packaged PostgreSQL/memory matrix. The separate
+[follow-up qualification](PLAN09_RESET_RESTART_FOLLOWUP_2026-12-27.md)
+records new local verifier checks and the pending packaged and Rust changes.

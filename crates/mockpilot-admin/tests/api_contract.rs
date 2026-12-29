@@ -7,7 +7,7 @@ use mockpilot_admin::routes::{admin_router, AdminState};
 use mockpilot_core::{
     contract::Contract,
     matching::StubRouter,
-    recording::{RecordingProcessor, RecordingState},
+    recording::{RecordedInteraction, RecordingProcessor, RecordingState},
     scenario::Scenario,
     stub::{FaultType, StubMapping},
 };
@@ -584,6 +584,55 @@ impl ContractStore for FailingResetContractStore {
     }
 }
 
+// A failed reset must preserve the processor's session-only redaction and
+// dedup history, not just the public RecordingState and storage snapshot.
+async fn seed_rollback_recording(state: &AdminState) -> RecordedInteraction {
+    use mockpilot_core::journal::{RecordedRequest, RecordedResponse};
+    let interaction = RecordedInteraction {
+        request: RecordedRequest {
+            url: "/rollback-recording-probe".into(),
+            method: "GET".into(),
+            headers: [
+                ("x-session-secret".into(), "synthetic".into()),
+                ("x-control".into(), "kept".into()),
+            ]
+            .into(),
+            query_params: Default::default(),
+            body: None,
+        },
+        response: RecordedResponse {
+            status: 200,
+            headers: [
+                ("x-session-secret".into(), "synthetic".into()),
+                ("x-control".into(), "kept".into()),
+            ]
+            .into(),
+            body: None,
+        },
+        recorded_at: chrono::Utc::now(),
+    };
+    let mut processor = state.recording_processor.write().await;
+    let generated = processor.process(&interaction).unwrap();
+    assert!(!generated.request.headers.contains_key("x-session-secret"));
+    assert!(generated.request.headers.contains_key("x-control"));
+    interaction
+}
+
+async fn assert_rollback_recording(state: &AdminState, interaction: &RecordedInteraction) {
+    let mut processor = state.recording_processor.write().await;
+    assert!(
+        processor.process(interaction).is_none(),
+        "dedup lost on failed reset"
+    );
+    let mut request = interaction.request.clone();
+    let mut response = interaction.response.clone();
+    processor.redact_journal_headers(&mut request, &mut response);
+    assert!(!request.headers.contains_key("x-session-secret"));
+    assert!(!response.headers.contains_key("x-session-secret"));
+    assert!(request.headers.contains_key("x-control"));
+    assert!(response.headers.contains_key("x-control"));
+}
+
 #[tokio::test]
 async fn reset_contract_storage_errors_are_reported_before_clearing_stubs() {
     for fail_listing in [true, false] {
@@ -594,12 +643,32 @@ async fn reset_contract_storage_errors_are_reported_before_clearing_stubs() {
             call(&app, "POST", "/stubs", fixture("createStub")).await.0,
             StatusCode::CREATED
         );
-        *state.recording_state.write().await = RecordingState::new("https://example.com");
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                "/recording/start",
+                json!({
+                    "targetUrl": "https://example.com",
+                    "sensitiveHeaders": ["X-Session-Secret"]
+                }),
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let interaction = seed_rollback_recording(&state).await;
+        let mut events = state.event_tx.subscribe();
         let generation = state.storage.isolation.subscribe();
         let (status, error) = call(&app, "POST", "/reset?confirm=true", Value::Null).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
         assert!(state.recording_state.read().await.active);
         assert!(!generation.has_changed().unwrap());
+        assert_rollback_recording(&state, &interaction).await;
+        assert!(matches!(
+            events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
         assert!(error["error"].is_string());
         assert!(!error.to_string().contains("private-store-detail"));
         assert_eq!(state.storage.stubs.get_all().await.unwrap().len(), 1);
@@ -835,7 +904,6 @@ async fn assert_reset_storage(storage: &Storage, before: &Value) {
 
 async fn concurrent_reset(storage: Storage) -> Value {
     use mockpilot_core::journal::{RecordedRequest, RecordedResponse};
-    use mockpilot_core::recording::RecordedInteraction;
     use tokio::sync::Notify;
     use tokio::time::{timeout, Duration};
     let (app, state) = application_with_storage(storage);
@@ -934,6 +1002,7 @@ async fn concurrent_reset(storage: Storage) -> Value {
     tokio::pin!(matched);
     assert!(futures_util::poll!(matched.as_mut()).is_pending());
 
+    let mut events = state.event_tx.subscribe();
     let reset = call(&app, "POST", "/reset?confirm=true", Value::Null);
     tokio::pin!(reset);
     assert!(futures_util::poll!(reset.as_mut()).is_pending());
@@ -961,6 +1030,14 @@ async fn concurrent_reset(storage: Storage) -> Value {
         StatusCode::OK
     );
     assert_reset_storage(&state.storage, &before).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&events.try_recv().unwrap()).unwrap(),
+        json!({"type": "recording_stopped", "data": {"stubs_generated": 0}})
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
     let socket_result = timeout(Duration::from_secs(2), socket.next())
         .await
         .expect("old socket must terminate");
@@ -1034,6 +1111,9 @@ async fn concurrent_reset(storage: Storage) -> Value {
     // publication must finish together. Block publication on the router,
     // cancel the admitted caller, then let the reset proceed.
     let lookup = state.router.write().await;
+    // Ignore the intervening stub_created notification from the new-generation
+    // request; observe only the second reset.
+    let mut events = state.event_tx.subscribe();
     let mut cancelled = Box::pin(call(&app, "POST", "/reset?confirm=true", Value::Null));
     assert!(futures_util::poll!(cancelled.as_mut()).is_pending());
     drop(cancelled);
@@ -1050,6 +1130,12 @@ async fn concurrent_reset(storage: Storage) -> Value {
         0
     );
     assert_reset_storage(&state.storage, &before).await;
+    // The second reset was already inactive, so it must not emit a duplicate
+    // recording_stopped event even when its caller disconnects.
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
     upstream_task.abort();
     let _ = upstream_task.await;
     before
@@ -1097,6 +1183,8 @@ async fn plan09_sqlite_concurrent_recording_reset_and_reopen() {
 async fn assert_failed_reset(app: &Router, state: &Arc<AdminState>, before: &Value) {
     let recording = serde_json::to_value(&*state.recording_state.read().await).unwrap();
     let session = state.storage.isolation.subscribe();
+    let interaction = seed_rollback_recording(state).await;
+    let mut events = state.event_tx.subscribe();
     let (status, message) = call(app, "POST", "/reset?confirm=true", Value::Null).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(message, json!({"error":"internal storage error"}));
@@ -1106,6 +1194,11 @@ async fn assert_failed_reset(app: &Router, state: &Arc<AdminState>, before: &Val
         recording
     );
     assert!(!session.has_changed().unwrap());
+    assert_rollback_recording(state, &interaction).await;
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
     // Actual matching, not just persisted contents: router is unchanged.
     assert_eq!(
         mock_get(mock_state(state), "/api/hello", Default::default())

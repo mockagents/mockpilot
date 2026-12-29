@@ -13,6 +13,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = {
     "gate-regressions": (".", [sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_validate_backlog.py", "-v"]),
+    "reset-restart-regressions": (".", [sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_storage_reset_qualification.py", "-v"]),
     "smoke-lifecycle": (".", [sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_smoke_lifecycle.py", "-v"]),
     "rust": (".", ["cargo", "test", "--workspace", "--locked", "--all-features"]),
     "ui": ("ui", ["npm", "test"]),

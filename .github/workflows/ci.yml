@@ -62,6 +62,8 @@ jobs:
           python-version: '3.12'
       - name: Smoke runner lifecycle regressions
         run: python -m unittest discover -s scripts -p "test_smoke_lifecycle.py" -v
+      - name: Reset restart qualification runner regressions
+        run: python scripts/validate_backlog.py --checks reset-restart-regressions --repeat 2 --output target/backlog-validation/reset-restart-runner
       - name: Qualification gate regressions
         run: python scripts/validate_backlog.py --checks gate-regressions --repeat 2
       - name: Install Python client test requirements
@@ -173,6 +175,8 @@ jobs:
           -ApiKey ci-fixture-key
           -CacheRoot '${{ runner.temp }}/mockpilot-sdk-cache'
           -LogDirectory target/packaged-validation/clients
+      - name: Verify acknowledged reset survives a forced restart on all packaged backends
+        run: bash scripts/qualify_reset_restart.sh mockpilot-ci target/packaged-validation/reset-restart
       - name: Save logs and remove owned container
         if: always()
         run: |
